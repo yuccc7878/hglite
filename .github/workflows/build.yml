@@ -20,15 +20,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # GitHub ubuntu runner 已预装 Android SDK:
-      #   ANDROID_HOME = /usr/local/lib/android/sdk
-      #   含 platforms;android-34 / build-tools;34.0.0 / platform-tools
-      - name: Verify preinstalled Android SDK
+      # runner 已预装 SDK：ANDROID_HOME=/usr/local/lib/android/sdk
+      - name: Point Gradle to SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          ls "$ANDROID_HOME/platforms" || true
-          ls "$ANDROID_HOME/build-tools" || true
+          ls "$ANDROID_HOME/platforms"
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
       - name: Setup Gradle
@@ -37,10 +33,29 @@ jobs:
           gradle-version: wrapper
 
       - name: Build debug APK
+        id: build
         working-directory: android
+        continue-on-error: true
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set +e
+          ./gradlew assembleDebug --no-daemon --stacktrace > /tmp/build.log 2>&1
+          RC=$?
+          echo "rc=$RC" >> $GITHUB_OUTPUT
+          tail -c 6000 /tmp/build.log
+          # 把关键错误以 annotation 形式吐出来，方便通过 API 读到
+          grep -E "^(e: |error:|FAILURE:|> Task .* FAILED|\* What went wrong)" -A6 /tmp/build.log \
+            | head -c 3000 | sed 's/%/%25/g; s/\r//g' | awk '{printf "::error::%s\n", $0}'
+          exit $RC
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/build.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Collect APKs
         if: always()
@@ -58,9 +73,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Create Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/*.apk
-          generate_release_notes: true
+      - name: Fail if build failed
+        if: steps.build.outputs.rc != '0'
+        run: exit 1
