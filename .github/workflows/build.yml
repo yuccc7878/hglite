@@ -2,8 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ main, master ]
-  pull_request:
+    branches: [main, master]
   workflow_dispatch:
 
 jobs:
@@ -18,57 +17,14 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      # 1) runner 预装 SDK：ANDROID_HOME=/usr/local/lib/android/sdk（含 android-34 / build-tools 34.0.0）
-      - name: Point Gradle to SDK
+      - name: Point Gradle to preinstalled SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           ls "$ANDROID_HOME/platforms"
           ls "$ANDROID_HOME/build-tools"
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
-
-      # 2) Gradle 发行版：services.gradle.org 会 307 到 GitHub Releases，
-      #    而该域名近期频繁 504。这里直接从镜像预置到 wrapper 缓存目录，
-      #    让 ./gradlew 命中缓存、完全跳过网络下载。
-      - name: Provision Gradle distribution
-        run: |
-          set -eux
-          VER=8.7
-          HASH=$(python3 - <<'PY'
-import hashlib
-# gradle-wrapper 用 MD5(URL) 的 base36 作为目录名
-h = hashlib.md5(b"https://services.gradle.org/distributions/gradle-8.7-bin.zip").digest()
-n = int.from_bytes(h, "big")
-digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-s = ""
-while n:
-    n, r = divmod(n, 36)
-    s = digits[r] + s
-print(s)
-PY
-)
-          echo "wrapper hash dir: $HASH"
-          DEST="$HOME/.gradle/wrapper/dists/gradle-$VER-bin/$HASH"
-          mkdir -p "$DEST"
-          cd "$DEST"
-
-          for URL in \
-            "https://mirrors.cloud.tencent.com/gradle/gradle-$VER-bin.zip" \
-            "https://mirrors.aliyun.com/gradle/gradle-$VER-bin.zip"
-          do
-            echo "trying $URL"
-            if curl -fsSL --retry 3 --retry-delay 3 -m 600 -o "gradle-$VER-bin.zip.part" "$URL"; then
-              mv "gradle-$VER-bin.zip.part" "gradle-$VER-bin.zip"
-              break
-            fi
-          done
-
-          test -f "gradle-$VER-bin.zip"
-          touch "gradle-$VER-bin.zip.ok"
-          unzip -q -o "gradle-$VER-bin.zip" -d .
-          ls -d gradle-$VER
-          ./gradle-$VER/bin/gradle --version
 
       - name: Build debug APK
         working-directory: android
@@ -83,7 +39,7 @@ PY
           find android -name "*.apk" -type f -exec cp {} out/ \; || true
           ls -lh out/ || true
 
-      - name: Upload APK artifact
+      - name: Upload APK
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -91,10 +47,3 @@ PY
           path: out/*.apk
           if-no-files-found: warn
           retention-days: 30
-
-      - name: Create Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/*.apk
-          generate_release_notes: true
