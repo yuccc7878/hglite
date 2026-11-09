@@ -989,14 +989,35 @@ function togglePlay() {
   if (v.paused) v.play().catch(function () {}); else v.pause();
 }
 
+/* 全屏：页面铺满 + 通知原生把屏幕转横屏 */
+var isFS = false;
+function natLandscape(on) {
+  try {
+    if (!window.HG) return;
+    if (on && window.HG.enterLandscape) window.HG.enterLandscape();
+    else if (!on && window.HG.exitLandscape) window.HG.exitLandscape();
+  } catch (e) {}
+}
 function toggleFS() {
   var el = $('#player');
-  if (!document.fullscreenElement && el.requestFullscreen) {
-    el.requestFullscreen().catch(function () {});
-  } else if (document.exitFullscreen) {
-    document.exitFullscreen().catch(function () {});
+  isFS = !isFS;
+  if (isFS) {
+    if (el.requestFullscreen) el.requestFullscreen().catch(function () {});
+    natLandscape(true);
+  } else {
+    if (document.exitFullscreen && document.fullscreenElement) {
+      document.exitFullscreen().catch(function () {});
+    }
+    natLandscape(false);
   }
 }
+/* 全屏被系统取消（返回键/手势）时同步复位方向 */
+document.addEventListener('fullscreenchange', function () {
+  if (!document.fullscreenElement && isFS) {
+    isFS = false;
+    natLandscape(false);
+  }
+});
 
 function toggleEpList() {
   var box = $('#epList');
@@ -1021,6 +1042,14 @@ function closePlayer() {
   v.load();
   $('#player').classList.remove('on');
   $('#epList').classList.remove('on');
+  /* 关闭播放器时若还处于全屏，必须把屏幕转回竖屏 */
+  if (isFS) {
+    isFS = false;
+    if (document.exitFullscreen && document.fullscreenElement) {
+      document.exitFullscreen().catch(function () {});
+    }
+  }
+  natLandscape(false);
 }
 
 /* ================= 全集直链 ================= */

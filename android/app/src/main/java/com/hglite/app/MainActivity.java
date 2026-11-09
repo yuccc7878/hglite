@@ -3,6 +3,7 @@ package com.hglite.app;
 import android.annotation.SuppressLint;
 import android.app.DownloadManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.net.Uri;
@@ -244,6 +245,37 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String platform() {
             return "android";
+        }
+
+        /** 进入横屏（全屏播放用）。sensor 让用户也能转回竖屏。 */
+        @JavascriptInterface
+        public void enterLandscape() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    setRequestedOrientation(
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                }
+            });
+        }
+
+        /** 退出横屏，回到跟随传感器（竖屏为主）。 */
+        @JavascriptInterface
+        public void exitLandscape() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    setRequestedOrientation(
+                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                }
+            });
+        }
+
+        /** 返回当前是否为横屏。 */
+        @JavascriptInterface
+        public boolean isLandscape() {
+            Configuration cfg = getResources().getConfiguration();
+            return cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
         }
 
         /** 返回状态栏高度（px），供页面计算安全区顶部内边距。 */
