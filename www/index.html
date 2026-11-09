@@ -1480,23 +1480,6 @@ window.addEventListener('popstate', function () {
 });
 history.pushState(null, '', '');
 
-/* ===== 安全区兜底：env() 在部分 WebView 返回 0，用原生桥取真实值 ===== */
-(function () {
-  function applySafeArea() {
-    var top = 0;
-    try {
-      if (window.HG && window.HG.statusBarHeight) {
-        top = parseInt(window.HG.statusBarHeight(), 10) || 0;
-      }
-    } catch (e) { top = 0; }
-    if (!top) top = 24;
-    document.documentElement.style.setProperty('--sat', top + 'px');
-  }
-  applySafeArea();
-  window.addEventListener('resize', applySafeArea);
-  window.addEventListener('orientationchange', function () { setTimeout(applySafeArea, 200); });
-})();
-
 /* 启动 */
 go('home');
 </script>
