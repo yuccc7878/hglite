@@ -49,11 +49,12 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         Window w = getWindow();
-        w.setFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                   WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        /* 不再使用 FLAG_LAYOUT_NO_LIMITS：
+           那会让 WebView 顶到状态栏下面，且 WebView 里 env(safe-area-inset-top) 为 0，
+           结果顶部按钮被系统状态栏盖住点不到。改为让系统正常分配内容区。 */
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             w.getAttributes().layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
         }
 
         root = new FrameLayout(this);
@@ -244,6 +245,16 @@ public class MainActivity extends Activity {
         public String platform() {
             return "android";
         }
+
+        /** 返回状态栏高度（px），供页面计算安全区顶部内边距。 */
+        @JavascriptInterface
+        public int statusBarHeight() {
+            int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (resId > 0) {
+                return getResources().getDimensionPixelSize(resId);
+            }
+            return 24;
+        }
     }
 
     private void hideSystemBars() {
@@ -259,10 +270,9 @@ public class MainActivity extends Activity {
 
     private void showSystemBars() {
         View d = getWindow().getDecorView();
-        d.setSystemUiVisibility(
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-          | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        /* 只清掉沉浸标记，让状态栏/导航栏正常占位，
+           页面顶部控件不会被系统 UI 压住 */
+        d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
     }
 
     @Override
