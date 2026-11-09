@@ -75,6 +75,11 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
+        // 关键：file:// 页面内发起的 XHR/fetch 必须放开跨域，否则接口全被拦
+        s.setAllowFileAccessFromFileURLs(true);
+        s.setAllowUniversalAccessFromFileURLs(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setDatabaseEnabled(true);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setUserAgentString(
@@ -158,7 +163,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        web.loadUrl("file:///android_asset/www/index.html");
+        web.loadUrl("file:///android_asset/index.html");
     }
 
     /** http/https 交给 WebView 自己处理，其余（如 intent:// tel:）交给系统 */
