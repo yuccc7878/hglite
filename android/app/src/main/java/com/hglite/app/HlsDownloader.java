@@ -123,23 +123,25 @@ public class HlsDownloader {
                 File out = new File(mp4, outName + ".mp4");
 
                 cb.onProgress(0, 0, 0, "解析播放列表…");
-                String playlist = httpGetString(m3u8Url);
+                String curUrl0 = m3u8Url;
+                String playlist = httpGetString(curUrl0);
 
                 // 处理 master playlist
                 if (playlist.contains("#EXT-X-STREAM-INF")) {
                     String sub = firstNonCommentUrl(playlist);
                     if (sub != null) {
-                        m3u8Url = resolve(m3u8Url, sub);
-                        playlist = httpGetString(m3u8Url);
+                        curUrl0 = resolve(curUrl0, sub);
+                        playlist = httpGetString(curUrl0);
                     }
                 }
+                final String playUrl = curUrl0;
 
                 byte[] key = null;
                 byte[] iv = null;
                 Matcher km = Pattern.compile("#EXT-X-KEY:METHOD=AES-128,URI=\"([^\"]+)\"(?:,IV=0x([0-9a-fA-F]+))?")
                         .matcher(playlist);
                 if (km.find()) {
-                    String keyUrl = resolve(m3u8Url, km.group(1));
+                    String keyUrl = resolve(playUrl, km.group(1));
                     key = httpGetBytes(keyUrl);
                     if (km.group(2) != null) iv = hexToBytes(km.group(2));
                 }
@@ -148,7 +150,7 @@ public class HlsDownloader {
                 for (String line : playlist.split("\n")) {
                     line = line.trim();
                     if (line.isEmpty() || line.startsWith("#")) continue;
-                    segs.add(resolve(m3u8Url, line));
+                    segs.add(resolve(playUrl, line));
                 }
                 if (segs.isEmpty()) { cb.onError("播放列表里没有分片"); return; }
 
