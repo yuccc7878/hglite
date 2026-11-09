@@ -262,8 +262,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onBackPressed() {
         if (fullscreenView != null) {
-            ((WebChromeClient) null); // 交由 WebChromeClient 收起
-            web.loadUrl("javascript:void(0)");
+            if (fullscreenCallback != null) {
+                fullscreenCallback.onCustomViewHidden();
+            }
             return;
         }
         // 先让 H5 处理返回（关闭弹层/播放器/回退页面）
