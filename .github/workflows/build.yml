@@ -26,14 +26,24 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
       - name: Restore keystore
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          K_ALIAS: ${{ secrets.KEY_ALIAS }}
+          K_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "$KS_B64" ]; then
+            echo "::warning::未提供签名密钥，本次将只产出 debug 包"
+            exit 0
+          fi
           mkdir -p "$RUNNER_TEMP/ks"
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/ks/release.jks"
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/ks/release.jks" >> $GITHUB_ENV
-          echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
-          echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> $GITHUB_ENV
-          echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> $GITHUB_ENV
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/ks/release.jks"
+          {
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/ks/release.jks"
+            echo "KEYSTORE_PASSWORD=$KS_PASS"
+            echo "KEY_ALIAS=$K_ALIAS"
+            echo "KEY_PASSWORD=$K_PASS"
+          } >> "$GITHUB_ENV"
           ls -lh "$RUNNER_TEMP/ks/release.jks"
 
       - name: Build release APK
@@ -43,7 +53,7 @@ jobs:
           ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee build-release.log
           exit ${PIPESTATUS[0]}
 
-      - name: Build debug APK (fallback)
+      - name: Build debug APK
         if: always()
         working-directory: android
         continue-on-error: true
@@ -67,7 +77,6 @@ jobs:
         if: always()
         run: |
           mkdir -p out
-          # release 包优先，重命名为固定名字
           REL=$(find android -path "*outputs/apk/release/*.apk" -type f | head -1)
           DBG=$(find android -path "*outputs/apk/debug/*.apk" -type f | head -1)
           if [ -n "$REL" ]; then cp "$REL" out/HGLite-release.apk; echo "release: $REL"; fi
