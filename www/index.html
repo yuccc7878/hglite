@@ -410,7 +410,7 @@ var api = {
    用硬编码密钥解密后才是标准 JPEG(FFD8FFE0)。 */
 var COVER_KEY_HEX = '66356439363564663735333336323730'; /* ASCII 'f5d965df75336270' -> 16 bytes */
 var COVER_IV_HEX = '39376236303339346162633266626531'; /* ASCII '97b60394abc2fbe1' -> 16 bytes */
-var _coverCache = {};       /* url -> objectURL */
+var _coverCache = {};       /* url -> dataURL */
 var _coverTasks = {};       /* url -> promise 去重 */
 var _coverMem = {};         /* url -> base64 dataURL(小图) */
 
@@ -464,10 +464,19 @@ function decodeCover(url) {
       });
     })
     .then(function (blob) {
-      var objUrl = URL.createObjectURL(blob);
-      _coverCache[url] = objUrl;
+      /* blob URL 在 WebView 里会被滚动回收导致"闪一下变破图"，
+         统一转成 dataURL 常驻内存更稳 */
+      return new Promise(function (resolve, reject) {
+        var fr = new FileReader();
+        fr.onload = function () { resolve(fr.result); };
+        fr.onerror = function () { reject(new Error('read fail')); };
+        fr.readAsDataURL(blob);
+      });
+    })
+    .then(function (dataUrl) {
+      _coverCache[url] = dataUrl;
       delete _coverTasks[url];
-      return objUrl;
+      return dataUrl;
     })
     .catch(function (err) {
       delete _coverTasks[url];
@@ -475,6 +484,18 @@ function decodeCover(url) {
     });
   return _coverTasks[url];
 }
+/* 找到 img 旁边的骨架占位（同父级下的 .sk） */
+function findSkeleton(img) {
+  var p = img.parentNode;
+  if (!p) return null;
+  var sk = p.querySelector('.sk');
+  return sk || null;
+}
+function removeSkeleton(img) {
+  var sk = findSkeleton(img);
+  if (sk && sk.parentNode) sk.parentNode.removeChild(sk);
+}
+
 /* 给 <img> 挂上解密：元素上写 data-cover="原始加密URL" */
 function loadCover(img) {
   var src = img.getAttribute('data-cover');
@@ -483,15 +504,12 @@ function loadCover(img) {
   decodeCover(src).then(function (u) {
     img.src = u;
     img.classList.add('ok');
-    var ph = img.previousElementSibling;
-    if (ph && ph.classList && ph.classList.contains('ph')) ph.remove();
+    removeSkeleton(img);
   }).catch(function () {
     img._done = false;
     img.classList.add('err');
-    var ph = img.previousElementSibling;
-    if (ph && ph.classList && ph.classList.contains('ph')) {
-      ph.innerHTML = '<span style="font-size:11px;color:#6a6a76">封面</span>';
-    }
+    var sk = findSkeleton(img);
+    if (sk) sk.innerHTML = '<span style="font-size:11px;color:#6a6a76">封面</span>';
   });
 }
 /* 扫描容器内所有待解密封面 */
@@ -600,7 +618,7 @@ function cardHTML(v) {
   var ep = v.episode_count ? '<span class="ep">' + v.episode_count + '集</span>' : '';
   var du = (!v.episode_count && v.duration) ? '<span class="du">' + fmtDur(v.duration) + '</span>' : '';
   var img = cover
-    ? '<img data-cover="' + cover + '" alt="" loading="lazy" referrerpolicy="no-referrer">'
+    ? '<img data-cover="' + cover + '" alt="" referrerpolicy="no-referrer">'
     : '';
   var hot = v.hot ? '<div class="hot">' + fmtHot(v.hot) + '热度</div>' : '';
   return '<div class="card" data-id="' + v.id + '">' +

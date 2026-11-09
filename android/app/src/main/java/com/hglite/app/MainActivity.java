@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
         // 让 H5 原生的 a[download] 有能力真正落盘
+        WebView.setWebContentsDebuggingEnabled(true);
         web.addJavascriptInterface(new Bridge(), "HG");
 
         web.setWebViewClient(new WebViewClient() {
