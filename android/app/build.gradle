@@ -29,7 +29,6 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    // 把 www/ 打进 assets
     sourceSets {
         main {
             assets.srcDirs += ['../www']
@@ -43,6 +42,7 @@ android {
     }
 }
 
+// 不引入 androidx.appcompat：纯 WebView 壳用原生 Activity 即可，
+// 避免 appcompat 带入 kotlin-stdlib 与 jdk7/jdk8 产生 Duplicate class。
 dependencies {
-    implementation 'androidx.appcompat:appcompat:1.7.0'
 }

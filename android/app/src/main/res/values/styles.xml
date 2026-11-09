@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.HGLite" parent="Theme.AppCompat.NoActionBar">
+    <style name="Theme.HGLite" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#0D0D10</item>
         <item name="android:statusBarColor">#0D0D10</item>
         <item name="android:navigationBarColor">#0D0D10</item>
