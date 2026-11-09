@@ -267,10 +267,25 @@ a{color:var(--pri);text-decoration:none}
     </div>
   </section>
 
+  <section class="page" id="pgFav">
+    <div class="top">
+      <h1>我的收藏</h1>
+      <button class="iconbtn" id="btnFavClear" aria-label="清空收藏"
+              style="width:auto;padding:0 8px;font-size:12.5px;color:var(--mut)">清空</button>
+    </div>
+    <div class="scroll" id="favScroll">
+      <div class="grid" id="favGrid"></div>
+    </div>
+  </section>
   <section class="page" id="pgDetail">
     <div class="top">
       <button class="iconbtn" id="btnBackDetail"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
       <h1 id="detailTitle">详情</h1>
+      <button class="iconbtn" id="btnFav" aria-label="收藏">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+          <path d="M12 4.6l2.3 4.7 5.2.8-3.8 3.7.9 5.2-4.6-2.4-4.6 2.4.9-5.2L4.5 10.1l5.2-.8z"/>
+        </svg>
+      </button>
     </div>
     <div class="scroll" id="detailScroll"></div>
   </section>
@@ -286,6 +301,11 @@ a{color:var(--pri);text-decoration:none}
   </button>
   <button class="tab" data-p="search">
     <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span>搜索</span>
+  </button>
+  <button class="tab" data-p="fav">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+      <path d="M12 4.6l2.3 4.7 5.2.8-3.8 3.7.9 5.2-4.6-2.4-4.6 2.4.9-5.2L4.5 10.1l5.2-.8z"/>
+    </svg><span>收藏</span>
   </button>
 </div>
 
@@ -385,6 +405,101 @@ var api = {
   }
 };
 
+/* ================= 封面解密 ================= */
+/* 上游封面不是明文 JPEG，而是 AES-128-CBC 加密后的密文；
+   用硬编码密钥解密后才是标准 JPEG(FFD8FFE0)。 */
+var COVER_KEY_HEX = '66356439363564663735333336323730'; /* ASCII 'f5d965df75336270' -> 16 bytes */
+var COVER_IV_HEX = '39376236303339346162633266626531'; /* ASCII '97b60394abc2fbe1' -> 16 bytes */
+var _coverCache = {};       /* url -> objectURL */
+var _coverTasks = {};       /* url -> promise 去重 */
+var _coverMem = {};         /* url -> base64 dataURL(小图) */
+
+function hexToBytes(h) {
+  var n = h.length / 2, a = new Uint8Array(n);
+  for (var i = 0; i < n; i++) a[i] = parseInt(h.substr(i * 2, 2), 16);
+  return a;
+}
+/* IV 补齐到 16 字节（右补 0） */
+function iv16() {
+  var iv = hexToBytes(COVER_IV_HEX);
+  var out = new Uint8Array(16);
+  out.set(iv.subarray(0, 16));
+  return out;
+}
+var _cryptoKey = null;
+function getCoverKey() {
+  if (_cryptoKey) return Promise.resolve(_cryptoKey);
+  return crypto.subtle.importKey('raw', hexToBytes(COVER_KEY_HEX), { name: 'AES-CBC' }, false, ['decrypt'])
+    .then(function (k) { _cryptoKey = k; return k; });
+}
+/* 判断字节数组是否已是合法图片 */
+function looksLikeImage(u8) {
+  if (u8.length < 4) return false;
+  if (u8[0] === 0xFF && u8[1] === 0xD8) return true;                 /* JPEG */
+  if (u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E) return true; /* PNG */
+  if (u8[0] === 0x52 && u8[1] === 0x49 && u8[9] === 0x57) return true; /* WEBP */
+  return false;
+}
+/* 解密单个封面，返回 objectURL */
+function decodeCover(url) {
+  if (!url) return Promise.reject(new Error('no url'));
+  if (_coverCache[url]) return Promise.resolve(_coverCache[url]);
+  if (_coverTasks[url]) return _coverTasks[url];
+
+  _coverTasks[url] = fetch(url, { cache: 'force-cache' })
+    .then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    })
+    .then(function (buf) {
+      var raw = new Uint8Array(buf);
+      /* 已经是明文图片就不用解 */
+      if (looksLikeImage(raw)) return new Blob([raw], { type: 'image/jpeg' });
+      /* 密文长度必须是 16 的倍数 */
+      if (raw.length % 16 !== 0) throw new Error('bad cipher len');
+      return getCoverKey().then(function (k) {
+        return crypto.subtle.decrypt({ name: 'AES-CBC', iv: iv16() }, k, buf);
+      }).then(function (plain) {
+        return new Blob([plain], { type: 'image/jpeg' });
+      });
+    })
+    .then(function (blob) {
+      var objUrl = URL.createObjectURL(blob);
+      _coverCache[url] = objUrl;
+      delete _coverTasks[url];
+      return objUrl;
+    })
+    .catch(function (err) {
+      delete _coverTasks[url];
+      throw err;
+    });
+  return _coverTasks[url];
+}
+/* 给 <img> 挂上解密：元素上写 data-cover="原始加密URL" */
+function loadCover(img) {
+  var src = img.getAttribute('data-cover');
+  if (!src || img._done) return;
+  img._done = true;
+  decodeCover(src).then(function (u) {
+    img.src = u;
+    img.classList.add('ok');
+    var ph = img.previousElementSibling;
+    if (ph && ph.classList && ph.classList.contains('ph')) ph.remove();
+  }).catch(function () {
+    img._done = false;
+    img.classList.add('err');
+    var ph = img.previousElementSibling;
+    if (ph && ph.classList && ph.classList.contains('ph')) {
+      ph.innerHTML = '<span style="font-size:11px;color:#6a6a76">封面</span>';
+    }
+  });
+}
+/* 扫描容器内所有待解密封面 */
+function hydrateCovers(root) {
+  var list = (root || document).querySelectorAll('img[data-cover]');
+  for (var i = 0; i < list.length; i++) loadCover(list[i]);
+}
+
 /* ================= 工具 ================= */
 function $(s) { return document.querySelector(s); }
 function toast(msg, ms) {
@@ -417,11 +532,11 @@ var stack = [];
 function show(id) {
   var pgs = document.querySelectorAll('.page');
   for (var i = 0; i < pgs.length; i++) pgs[i].classList.toggle('on', pgs[i].id === id);
-  var isTab = (id === 'pgHome' || id === 'pgCate' || id === 'pgSearch');
+  var isTab = (id === 'pgHome' || id === 'pgCate' || id === 'pgSearch' || id === 'pgFav');
   $('#tabs').style.display = isTab ? 'flex' : 'none';
 }
 function go(p) {
-  var map = { home: 'pgHome', cate: 'pgCate', search: 'pgSearch' };
+  var map = { home: 'pgHome', cate: 'pgCate', search: 'pgSearch', fav: 'pgFav' };
   stack = [];
   show(map[p]);
   var tabs = document.querySelectorAll('.tab');
@@ -429,11 +544,54 @@ function go(p) {
   if (p === 'home' && !$('#secFeed').getAttribute('data-loaded')) loadHome();
   if (p === 'cate' && !$('#cateScroll').getAttribute('data-loaded')) loadCate();
   if (p === 'search') { renderHotChips(); setTimeout(function () { $('#qInput').focus(); }, 150); }
+  if (p === 'fav') renderFav();
 }
-function push(id) { stack.push(id); show(id); }
+/* 历史栈：只记录"次级页"(pgChan/pgDetail)，tab 页永远是栈底 */
+function currentPageId() {
+  var on = document.querySelector('.page.on');
+  return on ? on.id : 'pgHome';
+}
+function isTabPage(id) {
+  return id === 'pgHome' || id === 'pgCate' || id === 'pgSearch' || id === 'pgFav';
+}
+/* 进入次级页：把"从哪来"记进栈 */
+function push(id) {
+  var cur = currentPageId();
+  if (!isTabPage(cur)) {
+    /* 从别的次级页跳过来，也把当前页压栈，保证逐层返回 */
+    stack.push(cur);
+  } else {
+    stack.push(cur);
+  }
+  show(id);
+}
+/* 关闭播放器 / 弹层等浮层，返回 true 表示已消费 */
 function back() {
+  if ($('#sheet').classList.contains('on')) { closeSheet(); return; }
+  if ($('#player').classList.contains('on')) { closePlayer(); return; }
+  if ($('#epList') && $('#epList').classList.contains('on')) {
+    $('#epList').classList.remove('on'); return;
+  }
+  var cur = currentPageId();
+  if (isTabPage(cur)) {
+    /* 已在 tab 页：若不在首页则回首页，否则不动 */
+    if (cur !== 'pgHome') go('home');
+    return;
+  }
   var prev = stack.pop();
-  if (prev) show(prev); else go('home');
+  /* 逐层回退，跳过可能残留的非 tab 空栈 */
+  while (prev && !isTabPage(prev) && stack.length && stack.lastIndexOf(prev) === -1) break;
+  show(prev || 'pgHome');
+  syncTabHighlight(currentPageId());
+}
+/* 底部 tab 高亮跟随当前页 */
+function syncTabHighlight(id) {
+  var map = { pgHome: 'home', pgCate: 'cate', pgSearch: 'search', pgFav: 'fav' };
+  var key = map[id] || '';
+  var tabs = document.querySelectorAll('.tab');
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].classList.toggle('on', tabs[i].getAttribute('data-p') === key);
+  }
 }
 
 /* ================= 卡片 ================= */
@@ -442,7 +600,7 @@ function cardHTML(v) {
   var ep = v.episode_count ? '<span class="ep">' + v.episode_count + '集</span>' : '';
   var du = (!v.episode_count && v.duration) ? '<span class="du">' + fmtDur(v.duration) + '</span>' : '';
   var img = cover
-    ? '<img src="' + cover + '" loading="lazy" referrerpolicy="no-referrer" onload="this.classList.add(\'ok\');if(this.previousElementSibling)this.previousElementSibling.remove()" onerror="if(this.previousElementSibling)this.previousElementSibling.remove()">'
+    ? '<img data-cover="' + cover + '" alt="" loading="lazy" referrerpolicy="no-referrer">'
     : '';
   var hot = v.hot ? '<div class="hot">' + fmtHot(v.hot) + '热度</div>' : '';
   return '<div class="card" data-id="' + v.id + '">' +
@@ -451,6 +609,7 @@ function cardHTML(v) {
 }
 
 function bindCards(root) {
+  hydrateCovers(root);
   var cards = root.querySelectorAll('.card[data-id]');
   for (var i = 0; i < cards.length; i++) {
     cards[i].onclick = function () { openDetail(this.getAttribute('data-id')); };
@@ -680,7 +839,7 @@ function openDetail(id) {
 
     sc.innerHTML =
       '<div class="dhero">' +
-        '<div class="cv"><img src="' + esc(v.cover || '') + '" referrerpolicy="no-referrer" alt=""></div>' +
+        '<div class="cv"><img data-cover="' + esc(v.cover || '') + '" referrerpolicy="no-referrer" alt=""></div>' +
         '<div class="meta">' +
           '<h2>' + esc(v.title) + '</h2>' +
           '<div class="row">' +
@@ -710,6 +869,19 @@ function openDetail(id) {
     $('#btnPlayAll').onclick = function () { playEp(1); };
     $('#btnLinks').onclick = showAllLinks;
     $('#btnCover').onclick = saveCover;
+    hydrateCovers(sc);
+    syncFavBtn();
+    (function () {
+      var fb = $('#btnFav');
+      if (!fb) return;
+      fb.onclick = function (e) {
+        e.stopPropagation();
+        if (!curDetail) return;
+        var added = favToggle(curDetail);
+        syncFavBtn();
+        toast(added ? '已加入收藏' : '已取消收藏');
+      };
+    })();
 
     var btns = sc.querySelectorAll('.ep[data-ep]');
     for (var i = 0; i < btns.length; i++) {
@@ -900,9 +1072,93 @@ function fallbackCopy(txt) {
   document.body.removeChild(ta);
 }
 
+/* ================= 收藏 ================= */
+var FAV_KEY = 'hg_favs';
+function favLoad() {
+  try {
+    var raw = localStorage.getItem(FAV_KEY);
+    var arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function favSave(arr) {
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(arr)); } catch (e) {}
+}
+function favHas(id) {
+  id = String(id);
+  var arr = favLoad();
+  for (var i = 0; i < arr.length; i++) if (String(arr[i].id) === id) return true;
+  return false;
+}
+function favToggle(v) {
+  if (!v) return false;
+  var id = String(v.id);
+  var arr = favLoad();
+  var idx = -1;
+  for (var i = 0; i < arr.length; i++) if (String(arr[i].id) === id) { idx = i; break; }
+  var added;
+  if (idx >= 0) {
+    arr.splice(idx, 1);
+    added = false;
+  } else {
+    arr.unshift({
+      id: v.id,
+      title: v.title || '',
+      cover: v.cover || '',
+      episode_count: v.episode_count || (v.episodes ? v.episodes.length : 0),
+      score: v.score || 0,
+      duration: v.duration || 0,
+      at: Date.now()
+    });
+    added = true;
+  }
+  favSave(arr);
+  return added;
+}
+/* 详情页顶栏收藏按钮状态 */
+function syncFavBtn() {
+  var btn = $('#btnFav');
+  if (!btn || !curDetail) return;
+  var on = favHas(curDetail.id);
+  btn.classList.toggle('favon', on);
+  btn.style.color = on ? 'var(--pri)' : '';
+  btn.querySelector('svg').setAttribute('fill', on ? 'currentColor' : 'none');
+}
+/* 渲染收藏页 */
+function renderFav() {
+  var grid = $('#favGrid');
+  if (!grid) return;
+  var arr = favLoad();
+  if (!arr.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1;padding:60px 0;text-align:center;color:#8a8a96">' +
+      '还没有收藏<br><span style="font-size:12px">在详情页点右上角 ☆ 就能收进来</span></div>';
+    return;
+  }
+  grid.innerHTML = arr.map(function (v) { return cardHTML(v); }).join('');
+  bindCards(grid);
+}
+
 /* ================= 封面下载 ================= */
 function saveCover() {
   if (!curDetail || !curDetail.cover) { toast('没有封面'); return; }
+  var url = curDetail.cover;
+  var name = (curDetail.title || 'cover').replace(/[\\/:*?"<>|]/g, '_') + '.jpg';
+  /* 封面是 AES 加密的，先解密再交给原生保存 */
+  toast('正在解密封面…');
+  decodeCover(url).then(function (objUrl) {
+    return fetch(objUrl).then(function (r) { return r.blob(); });
+  }).then(function (blob) {
+    var fr = new FileReader();
+    fr.onload = function () {
+      if (window.HG && window.HG.saveImage) window.HG.saveImage(fr.result, name);
+      else toast('当前环境不支持保存');
+    };
+    fr.onerror = function () { toast('封面读取失败'); };
+    fr.readAsDataURL(blob);
+  }).catch(function () { toast('封面下载失败'); });
+  return;
+}
+function _saveCoverLegacy() {
   var url = curDetail.cover;
   var name = (curDetail.title || 'cover').replace(/[\\/:*?"<>|]/g, '_') + '.jpg';
 
@@ -998,6 +1254,13 @@ $('#qInput').addEventListener('keydown', function (e) {
   if (e.key === 'Enter') { this.blur(); doSearch(); }
 });
 
+$('#btnFavClear').onclick = function () {
+  if (!favLoad().length) { toast('收藏是空的'); return; }
+  if (!confirm('确定清空全部收藏？')) return;
+  favSave([]);
+  renderFav();
+  toast('已清空收藏');
+};
 var tabs = document.querySelectorAll('.tab');
 for (var i = 0; i < tabs.length; i++) {
   tabs[i].onclick = function () { go(this.getAttribute('data-p')); };
@@ -1194,9 +1457,8 @@ document.addEventListener('keydown', function (e) {
 
 /* Android 返回键 */
 window.addEventListener('popstate', function () {
-  if ($('#sheet').classList.contains('on')) { closeSheet(); history.pushState(null, '', ''); return; }
-  if ($('#player').classList.contains('on')) { closePlayer(); history.pushState(null, '', ''); return; }
-  if (stack.length) { back(); history.pushState(null, '', ''); return; }
+  back();
+  history.pushState(null, '', '');
 });
 history.pushState(null, '', '');
 
