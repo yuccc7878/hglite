@@ -313,6 +313,11 @@ a{color:var(--pri);text-decoration:none}
   <div class="phead" id="pHead">
     <button class="iconbtn" id="btnCloseP" style="color:#fff"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
     <b id="pTitle"></b>
+    <button class="iconbtn" id="btnDl" style="color:#fff" aria-label="下载本集">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/>
+      </svg>
+    </button>
     <button class="iconbtn" id="btnEpList" style="color:#fff"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg></button>
   </div>
   <video id="pVideo" playsinline webkit-playsinline preload="metadata"></video>
@@ -1018,6 +1023,28 @@ document.addEventListener('fullscreenchange', function () {
     natLandscape(false);
   }
 });
+
+/* 下载当前集：原生侧拉分片+解密+封装 MP4 */
+function downloadCurrent() {
+  if (!curDetail) { toast('没有正在播放的剧集'); return; }
+  if (!window.HG || !window.HG.downloadHls) { toast('当前环境不支持下载'); return; }
+
+  api.play(curDetail.id, curEp).then(function (d) {
+    var url = d && d.url;
+    if (!url) throw new Error('没有取到直链');
+
+    var title = curDetail.title || 'video';
+    var name = title.replace(/[\\/:*?"<>|]/g, '_') + '_第' + curEp + '集';
+    toast('开始下载 第' + curEp + '集…', 2000);
+    window.HG.downloadHls(url, title, name);
+  }).catch(function (e) {
+    toast('下载失败：' + (e.message || '未知错误'));
+  });
+}
+$('#btnDl').onclick = function (e) {
+  e.stopPropagation();
+  downloadCurrent();
+};
 
 function toggleEpList() {
   var box = $('#epList');

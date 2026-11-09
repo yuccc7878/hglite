@@ -2,6 +2,9 @@ package com.hglite.app;
 
 import android.annotation.SuppressLint;
 import android.app.DownloadManager;
+import android.content.ContentValues;
+import java.io.FileInputStream;
+import java.io.OutputStream;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.Intent;
@@ -10,6 +13,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
@@ -244,6 +248,53 @@ public class MainActivity extends Activity {
             }).start();
         }
 
+        /** 下载单集 HLS 并封装成 MP4，落到 Movies/HGLite */
+        @JavascriptInterface
+        public void downloadHls(String m3u8Url, String title, String fileName) {
+            File cacheDir = new File(getCacheDir(), "hls");
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+
+            String safe = fileName == null ? ("video_" + System.currentTimeMillis()) : fileName;
+            safe = safe.replaceAll("[\\\\/:*?\"<>|]", "_");
+
+            final String fName = safe;
+            final MainActivity act = MainActivity.this;
+
+            HlsDownloader.download(m3u8Url, title, safe, new HlsDownloader.Progress() {
+                private void toastOnUi(final String msg) {
+                    runOnUiThread(() -> Toast.makeText(act, msg, Toast.LENGTH_SHORT).show());
+                }
+                @Override
+                public void onProgress(int stage, int done, int total, String message) {
+                    if (stage == 1 && total > 0) {
+                        int pct = (int) (done * 100L / total);
+                        if (done == total || pct % 10 == 0) {
+                            toastOnUi(message + "（" + pct + "%）");
+                        }
+                    } else if (stage >= 2) {
+                        toastOnUi(message);
+                    }
+                }
+                @Override
+                public void onDone(String path, long bytes) {
+                    File src = new File(path);
+                    String finalName = src.getName();
+                    boolean isVideo = finalName.toLowerCase().endsWith(".mp4");
+                    String published = publishToMediaStore(src, finalName, isVideo);
+                    runOnUiThread(() -> Toast.makeText(act,
+                            published != null
+                                ? ("已保存到 相册/" + published + "（" + (bytes / 1024 / 1024) + " MB）")
+                                : ("已保存到 App 目录：" + finalName + "（" + (bytes / 1024 / 1024) + " MB）"),
+                            Toast.LENGTH_LONG).show());
+                }
+                @Override
+                public void onError(String message) {
+                    runOnUiThread(() -> Toast.makeText(act,
+                            "下载失败：" + message, Toast.LENGTH_LONG).show());
+                }
+            }, cacheDir);
+        }
+
         @JavascriptInterface
         public String platform() {
             return "android";
@@ -288,6 +339,53 @@ public class MainActivity extends Activity {
                 return getResources().getDimensionPixelSize(resId);
             }
             return 24;
+        }
+    }
+
+    /**
+     * 把应用私有目录里的视频发布到系统媒体库（Movies/HGLite），
+     * 无需任何存储权限，Android 10+ 与低版本都走 MediaStore。
+     * @return 成功返回相对路径描述，失败返回 null
+     */
+    private String publishToMediaStore(File src, String displayName, boolean isVideo) {
+        if (src == null || !src.exists()) return null;
+        String relative = (isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES)
+                + "/HGLite";
+        Uri collection = isVideo
+                ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        ContentValues cv = new ContentValues();
+        cv.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+        cv.put(MediaStore.MediaColumns.MIME_TYPE, isVideo ? "video/mp4" : "image/jpeg");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, relative);
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        }
+        Uri item = null;
+        try {
+            item = getContentResolver().insert(collection, cv);
+            if (item == null) return null;
+            try (InputStream in = new FileInputStream(src);
+                 OutputStream out = getContentResolver().openOutputStream(item)) {
+                if (out == null) return null;
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.flush();
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                getContentResolver().update(item, done, null, null);
+            }
+            // 发布成功后删掉私有副本
+            try { src.delete(); } catch (Exception ignored) { }
+            return relative.substring(relative.indexOf('/') + 1);
+        } catch (Exception e) {
+            if (item != null) {
+                try { getContentResolver().delete(item, null, null); } catch (Exception ignored) { }
+            }
+            return null;
         }
     }
 
