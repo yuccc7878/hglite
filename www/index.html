@@ -159,6 +159,11 @@ a{color:var(--pri);text-decoration:none}
 .pctrls .spd{width:auto;min-width:42px;padding:0 5px;font-size:13px;font-weight:600;
   color:#fff;letter-spacing:.3px}
 .pctrls .fwd svg,.pctrls .rew svg{width:25px;height:25px}
+.dlacts{display:flex;gap:9px}
+.dlacts .dbtn{flex:1;height:42px;border-radius:11px;font-size:14px;font-weight:600;
+  display:flex;align-items:center;justify-content:center;transition:.13s}
+.dlacts .dbtn.pri{background:var(--pri);color:#fff}
+.dlacts .dbtn:active{opacity:.8}
 .osd{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5;
   background:rgba(0,0,0,.74);color:#fff;font-size:14px;padding:9px 16px;
   border-radius:12px;opacity:0;pointer-events:none;transition:opacity .18s;
@@ -883,7 +888,9 @@ function openDetail(id) {
         '<button class="btn pri" id="btnPlayAll">' +
           '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>播放</button>' +
         '<button class="btn gh" id="btnLinks">' +
-          '<svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1"/><path d="M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1"/></svg>全集直链</button>' +
+          '<svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1"/><path d="M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1"/></svg>直链</button>' +
+        '<button class="btn gh" id="btnDlAll">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>下载</button>' +
         '<button class="btn gh" id="btnCover" style="flex:0 0 52px">' +
           '<svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg></button>' +
       '</div>' +
@@ -892,6 +899,7 @@ function openDetail(id) {
     $('#btnPlayAll').onclick = function () { playEp(1); };
     $('#btnLinks').onclick = showAllLinks;
     $('#btnCover').onclick = saveCover;
+    $('#btnDlAll').onclick = showDownloadPicker;
     hydrateCovers(sc);
     syncFavBtn();
     (function () {
@@ -1023,6 +1031,81 @@ document.addEventListener('fullscreenchange', function () {
     natLandscape(false);
   }
 });
+
+/* 详情页：选择要下载的集 */
+function showDownloadPicker() {
+  if (!curDetail) return;
+  if (!window.HG || !window.HG.downloadHls) { toast('当前环境不支持下载'); return; }
+  var total = curDetail.episode_count || (curDetail.episodes || []).length;
+  if (!total) { toast('该剧没有分集信息'); return; }
+
+  openSheet('下载 · 共 ' + total + ' 集');
+  var body = $('#sheetBody');
+  var btns = '';
+  for (var i = 1; i <= total; i++) {
+    btns += '<button class="ep' + (i === curEp ? ' cur' : '') + '" data-dl="' + i + '">第' + i + '集</button>';
+  }
+  body.innerHTML =
+    '<div class="dlacts">' +
+      '<button class="dbtn pri" id="dlAll">下载全部（' + total + ' 集）</button>' +
+    '</div>' +
+    '<div style="font-size:12px;color:#8a8a96;margin:10px 0 8px">或选择单集：</div>' +
+    '<div class="eplist">' + btns + '</div>' +
+    '<div style="font-size:11.5px;color:#6a6a76;line-height:1.6;margin-top:12px">' +
+      '下载完成后保存到 相册/Movies/HGLite，可直接用系统播放器播放。' +
+      '每集体积约 60-100MB，请留意存储空间。' +
+    '</div>';
+
+  var epBtns = body.querySelectorAll('.ep[data-dl]');
+  for (var j = 0; j < epBtns.length; j++) {
+    epBtns[j].onclick = function () {
+      var ep = parseInt(this.getAttribute('data-dl'), 10);
+      closeSheet();
+      downloadEp(ep);
+    };
+  }
+  $('#dlAll').onclick = function () {
+    closeSheet();
+    downloadAllEps(total);
+  };
+}
+
+var _dlQueue = [], _dlRunning = false;
+function downloadEp(ep) {
+  api.play(curDetail.id, ep).then(function (d) {
+    var url = d && d.url;
+    if (!url) throw new Error('没有取到直链');
+    var title = curDetail.title || 'video';
+    var name = title.replace(/[\\/:*?"<>|]/g, '_') + '_第' + ep + '集';
+    toast('开始下载 第' + ep + '集…', 2000);
+    window.HG.downloadHls(url, title, name);
+  }).catch(function (e) {
+    toast('第' + ep + '集下载失败：' + (e.message || '未知错误'));
+  });
+}
+/* 逐集排队下载，避免同时开一堆线程把带宽和存储打满 */
+function downloadAllEps(total) {
+  _dlQueue = [];
+  for (var i = 1; i <= total; i++) _dlQueue.push(i);
+  toast('已加入队列：共 ' + total + ' 集，开始下载第 1 集', 2500);
+  if (_dlRunning) return;
+  _dlRunning = true;
+  runDlQueue();
+}
+function runDlQueue() {
+  if (!_dlQueue.length) { _dlRunning = false; toast('全部下载任务已提交', 2000); return; }
+  var ep = _dlQueue.shift();
+  api.play(curDetail.id, ep).then(function (d) {
+    var url = d && d.url;
+    if (!url) throw new Error('no url');
+    var title = curDetail.title || 'video';
+    var name = title.replace(/[\\/:*?"<>|]/g, '_') + '_第' + ep + '集';
+    window.HG.downloadHls(url, title, name);
+  }).catch(function () { }).then(function () {
+    /* 留一点间隔，让原生侧先建好任务 */
+    setTimeout(runDlQueue, 1500);
+  });
+}
 
 /* 下载当前集：原生侧拉分片+解密+封装 MP4 */
 function downloadCurrent() {
