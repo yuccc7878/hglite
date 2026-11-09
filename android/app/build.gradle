@@ -7,17 +7,15 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.hglite.app"
+        applicationId 'com.hglite.app'
         minSdk 23
         targetSdk 34
         versionCode 1
-        versionName "1.0.0"
+        versionName '1.0.0'
     }
 
     buildTypes {
-        debug {
-            minifyEnabled false
-        }
+        debug { minifyEnabled false }
         release {
             minifyEnabled false
             signingConfig signingConfigs.debug
@@ -31,18 +29,14 @@ android {
 
     sourceSets {
         main {
-            assets.srcDirs += ['../www']
+            assets.srcDirs = ["${rootProject.projectDir.parentFile}/www"]
         }
     }
 
     packagingOptions {
-        resources {
-            excludes += ['META-INF/**']
-        }
+        resources { excludes += ['META-INF/**'] }
     }
 }
 
-// 不引入 androidx.appcompat：纯 WebView 壳用原生 Activity 即可，
-// 避免 appcompat 带入 kotlin-stdlib 与 jdk7/jdk8 产生 Duplicate class。
 dependencies {
 }
