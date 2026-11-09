@@ -58,6 +58,8 @@ public class MainActivity extends Activity {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
         }
 
+        /* 默认锁竖屏；只有全屏播放时才通过 Bridge 切横屏 */
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         root = new FrameLayout(this);
         setContentView(root);
 
@@ -247,7 +249,7 @@ public class MainActivity extends Activity {
             return "android";
         }
 
-        /** 进入横屏（全屏播放用）。sensor 让用户也能转回竖屏。 */
+        /** 进入横屏（仅全屏播放时调用）。 */
         @JavascriptInterface
         public void enterLandscape() {
             runOnUiThread(new Runnable() {
@@ -259,14 +261,14 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** 退出横屏，回到跟随传感器（竖屏为主）。 */
+        /** 退出横屏，锁回竖屏（浏览界面不允许横屏，避免布局错乱）。 */
         @JavascriptInterface
         public void exitLandscape() {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     setRequestedOrientation(
-                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                 }
             });
         }
