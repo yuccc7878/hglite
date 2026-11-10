@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
     private View fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
     private long lastBackAt = 0L;
+    private SegmentCache segCache;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -67,6 +68,7 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         setContentView(root);
 
+        segCache = new SegmentCache(getCacheDir());
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -117,8 +119,19 @@ public class MainActivity extends Activity {
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
-                // 放行全部，交给系统；如需加 Referer 可在此扩展
-                return null;
+                String url = req.getUrl() == null ? null : req.getUrl().toString();
+                if (!SegmentCache.isCacheable(url)) return null;
+                try {
+                    SegmentCache.Hit hit = segCache.obtain(url);
+                    if (hit == null) return null;
+                    java.util.Map<String, String> hdrs = new java.util.HashMap<>();
+                    hdrs.put("Access-Control-Allow-Origin", "*");
+                    hdrs.put("Cache-Control", "max-age=86400");
+                    return new WebResourceResponse(hit.mime, null,
+                            new ByteArrayInputStream(hit.data));
+                } catch (Exception e) {
+                    return null;
+                }
             }
         });
 
@@ -293,6 +306,28 @@ public class MainActivity extends Activity {
                             "下载失败：" + message, Toast.LENGTH_LONG).show());
                 }
             }, cacheDir);
+        }
+
+        /** 当前缓存占用（MB，保留一位小数） */
+        @JavascriptInterface
+        public String cacheSizeMb() {
+            try {
+                long b = segCache.size();
+                return String.format(java.util.Locale.US, "%.1f", b / 1024.0 / 1024.0);
+            } catch (Exception e) {
+                return "0.0";
+            }
+        }
+
+        /** 清空缓存，返回释放的 MB 数 */
+        @JavascriptInterface
+        public String clearCache() {
+            try {
+                long b = segCache.clear();
+                return String.format(java.util.Locale.US, "%.1f", b / 1024.0 / 1024.0);
+            } catch (Exception e) {
+                return "0.0";
+            }
         }
 
         @JavascriptInterface

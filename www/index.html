@@ -159,6 +159,14 @@ a{color:var(--pri);text-decoration:none}
 .pctrls .spd{width:auto;min-width:42px;padding:0 5px;font-size:13px;font-weight:600;
   color:#fff;letter-spacing:.3px}
 .pctrls .fwd svg,.pctrls .rew svg{width:25px;height:25px}
+.cacherow{display:flex;align-items:center;gap:10px;margin-top:14px;
+  padding:11px 12px;border:1px solid var(--line);border-radius:11px;background:var(--card)}
+.cacherow .cl{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.cacherow .cl b{font-size:13.5px;font-weight:500}
+.cacherow .cl small{font-size:11.5px;color:#8a8a96}
+.cacherow button{flex:none;padding:6px 13px;border-radius:9px;font-size:12.5px;
+  background:#2a2a34;color:var(--on)}
+.cacherow button:active{opacity:.75}
 .dlacts{display:flex;gap:9px}
 .dlacts .dbtn{flex:1;height:42px;border-radius:11px;font-size:14px;font-weight:600;
   display:flex;align-items:center;justify-content:center;transition:.13s}
@@ -924,7 +932,7 @@ function openDetail(id) {
 }
 
 /* ================= 播放器 ================= */
-var hls = null, curEp = 1, hideTimer = null;
+var hls = null, curEp = 1, hideTimer = null, curRate = 1;
 
 function playEp(ep) {
   if (!curDetail) return;
@@ -952,32 +960,44 @@ function playEp(ep) {
     if (!url) throw new Error('该集暂无播放地址');
 
     var isM3U8 = /\.m3u8(\?|$)/i.test(url);
-
-    if (isM3U8) {
-      // 优先原生 HLS：走系统解码栈，不受 file:// 的 CORS 限制
-      var nativeOk = !!v.canPlayType('application/vnd.apple.mpegurl') ||
-                     !!v.canPlayType('application/x-mpegURL');
-      if (nativeOk) {
-        v.src = url;
-      } else if (window.Hls && window.Hls.isSupported()) {
-        hls = new Hls({ maxBufferLength: 30, enableWorker: true });
-        hls.loadSource(url);
-        hls.attachMedia(v);
-        hls.on(Hls.Events.ERROR, function (evt, data) {
-          if (data.fatal) {
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
-            else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-            else { toast('播放出错：' + (data.details || '')); }
-          }
-        });
-      } else {
-        // 最后兜底：直接交给 src，部分机型 WebView 自带 HLS
-        v.src = url;
-      }
+    if (isM3U8 && window.Hls && window.Hls.isSupported()) {
+      /* 用 hls.js 播放：分片请求走 WebView，才能被原生 shouldInterceptRequest
+         拦截并落盘缓存，重复观看同一集不再消耗流量。 */
+      hls = new Hls({
+        maxBufferLength: 24,
+        maxMaxBufferLength: 48,
+        enableWorker: true,
+        lowLatencyMode: false,
+        cacheEncryptionKeys: true,
+        backBufferLength: 30
+      });
+      hls.loadSource(url);
+      hls.attachMedia(v);
+      hls.on(Hls.Events.ERROR, function (evt, data) {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          hls.startLoad();
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        } else {
+          /* 实在不行退回原生播放，保证能看 */
+          try { hls.destroy(); } catch (e2) {}
+          hls = null;
+          v.src = url;
+          reapplyRate();
+          v.play().catch(function () {});
+        }
+      });
+    } else if (isM3U8) {
+      /* 环境不支持 hls.js：退回系统解码栈（不缓存，但能播） */
+      v.src = url;
     } else {
       v.src = url;
     }
+    reapplyRate();
     v.play().catch(function () {});
+    /* 元数据就绪后再补一次，避免部分机型在 load 后才复位 */
+    v.addEventListener('loadedmetadata', reapplyRate, { once: true });
   }).catch(function (e) {
     toast('获取失败：' + e.message, 3000);
   });
@@ -1370,10 +1390,33 @@ function openSettings() {
       '<span>' + esc(l.name) + '<small>' + esc(l.base) + '</small></span>' +
       '<em class="dot"></em></div>';
   }).join('') +
+    '<div class="cacherow">' +
+      '<div class="cl"><b>播放缓存</b>' +
+        '<small id="cacheSize">计算中…</small></div>' +
+      '<button id="btnClearCache">清理</button>' +
+    '</div>' +
     '<div style="margin-top:16px;font-size:11.5px;color:#6a6a76;line-height:1.7">' +
       '版本 ' + esc(ver) + '<br>' +
       '切换线路后列表会重新加载。若某条线路打不开，换一条再试。' +
     '</div>';
+
+  /* 缓存信息与清理 */
+  (function () {
+    var sizeEl = $('#cacheSize');
+    var clearBtn = $('#btnClearCache');
+    function refresh() {
+      if (!window.HG || !window.HG.cacheSizeMb) { sizeEl.textContent = '当前环境不支持'; return; }
+      try { sizeEl.textContent = '已占用 ' + window.HG.cacheSizeMb() + ' MB'; }
+      catch (e) { sizeEl.textContent = '读取失败'; }
+    }
+    refresh();
+    clearBtn.onclick = function () {
+      if (!window.HG || !window.HG.clearCache) return;
+      var freed = window.HG.clearCache();
+      toast('已清理 ' + freed + ' MB');
+      refresh();
+    };
+  })();
 
   var rows = body.querySelectorAll('.setrow');
   for (var i = 0; i < rows.length; i++) {
@@ -1555,13 +1598,27 @@ var spdIdx = 0;
 var savedRate = parseFloat(localStorage.getItem('hg_rate') || '1');
 if (SPEEDS.indexOf(savedRate) < 0) savedRate = 1;
 spdIdx = SPEEDS.indexOf(savedRate);
+/* curRate：当前应生效的倍速，声明在播放器区块顶部 */
+/* 把 curRate 重新写回 video，用于换源/唤醒后恢复 */
+function reapplyRate() {
+  try {
+    if (video.playbackRate !== curRate) video.playbackRate = curRate;
+  } catch (e) {}
+}
 function applyRate(r) {
+  curRate = r;
   video.playbackRate = r;
   $('#btnSpd').textContent = (r === 1 ? '1.0' : String(r)) + 'x';
   localStorage.setItem('hg_rate', String(r));
   osd('倍速 ' + (r === 1 ? '1.0' : String(r)) + 'x');
 }
 applyRate(savedRate);
+/* 兜底：任何原因导致 playbackRate 被改掉，都同步回 curRate */
+video.addEventListener('ratechange', function () {
+  if (video.playbackRate !== curRate) {
+    try { video.playbackRate = curRate; } catch (e) {}
+  }
+});
 $('#btnSpd').addEventListener('click', function (e) {
   e.stopPropagation();
   spdIdx = (spdIdx + 1) % SPEEDS.length;
