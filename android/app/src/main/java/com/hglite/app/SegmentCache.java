@@ -1,7 +1,5 @@
 package com.hglite.app;
 
-import android.util.Base64;
-
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -10,21 +8,28 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
 
 /**
- * 分片磁盘缓存：把 .ts 分片和 crypt.key 落到应用私有目录，
- * 同一集再次播放时直接命中本地，不再走网络。
+ * 分片磁盘缓存（按"剧集"组织，可统计某一集缓存了几成）。
  *
- * 设计取舍：
- *  - 只缓存视频/密钥资源，其余请求一律放行返回 null；
- *  - 用 URL 的 SHA-1 做文件名，天然规避非法字符与过长路径；
- *  - 单文件上限 8MB，总容量上限 512MB，超出按最旧淘汰；
- *  - 命中时给足 Cache-Control，让 WebView 也保留一份内存副本。
+ * 目录结构：
+ *   cache/segcache/<taskKey>/seg_0000.ts, seg_0001.ts ...
+ *   cache/segcache/<taskKey>/key.bin
+ *   cache/segcache/<taskKey>/meta.json   —— 记录总片数、m3u8、标题等
+ *
+ * taskKey = sha1(剧id + "_" + 集号)
+ *
+ * 这样既能回答"这一集缓存了多少"，也能在用户点"保存"时
+ * 只补齐缺失分片，再交给 HlsDownloader 合并成 MP4。
  */
 public class SegmentCache {
 
-    private static final long MAX_ENTRY = 8L * 1024 * 1024;      /* 单文件 8MB */
-    private static final long MAX_TOTAL = 512L * 1024 * 1024;    /* 总 512MB */
+    private static final long MAX_ENTRY = 8L * 1024 * 1024;
+    private static final long MAX_TOTAL = 1024L * 1024 * 1024;   /* 总 1GB */
     private static final String UA =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -35,52 +40,73 @@ public class SegmentCache {
         Hit(byte[] d, String m) { data = d; mime = m; }
     }
 
-    private final File dir;
+    private final File root;
 
     public SegmentCache(File baseDir) {
-        this.dir = new File(baseDir, "segcache");
-        if (!dir.exists()) dir.mkdirs();
+        this.root = new File(baseDir, "segcache");
+        if (!root.exists()) root.mkdirs();
     }
 
-    /** 该 URL 是否值得缓存（分片、密钥、m3u8）。 */
-    public static boolean isCacheable(String url) {
-        if (url == null) return false;
-        String u = url.toLowerCase();
-        if (!u.startsWith("http")) return false;
-        return u.contains(".ts") || u.contains(".m3u8") || u.contains("crypt.key");
+    /* ---------------- 任务目录 ---------------- */
+
+    public static String taskKeyFor(long videoId, int ep) {
+        return sha1("hg_" + videoId + "_" + ep);
     }
 
-    private File fileFor(String url) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-1");
-            byte[] h = md.digest(url.getBytes("UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            for (byte b : h) sb.append(String.format("%02x", b));
-            return new File(dir, sb.toString());
-        } catch (Exception e) {
-            return new File(dir, String.valueOf(url.hashCode()));
+    private File taskDir(String taskKey) {
+        File d = new File(root, taskKey);
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    /** 初始化/更新某集的缓存任务元信息。 */
+    public void beginTask(String taskKey, String title, long videoId, int ep,
+                          int totalSegs, String m3u8Url) {
+        File d = taskDir(taskKey);
+        String json = "{\"title\":\"" + jsonEsc(title) + "\",\"videoId\":" + videoId +
+                ",\"ep\":" + ep + ",\"total\":" + totalSegs +
+                ",\"m3u8\":\"" + jsonEsc(m3u8Url) + "\",\"ts\":" + System.currentTimeMillis() + "}";
+        writeAll(new File(d, "meta.json"), json.getBytes());
+    }
+
+    /** 读取某集已缓存的分片数。 */
+    public int cachedCount(String taskKey) {
+        File d = new File(root, taskKey);
+        if (!d.exists()) return 0;
+        File[] fs = d.listFiles();
+        if (fs == null) return 0;
+        int n = 0;
+        for (File f : fs) {
+            if (f.getName().startsWith("seg_") && f.getName().endsWith(".ts")) n++;
         }
+        return n;
     }
 
-    private static String guessMime(String url) {
-        String u = url.toLowerCase();
-        if (u.contains(".m3u8")) return "application/vnd.apple.mpegurl";
-        if (u.contains("crypt.key")) return "application/octet-stream";
-        return "video/mp2t";
+    /** 读 meta.json 里的 total 字段（0 表示没有任务）。 */
+    public int totalCount(String taskKey) {
+        File f = new File(new File(root, taskKey), "meta.json");
+        byte[] b = readAll(f);
+        if (b == null) return 0;
+        String s = new String(b);
+        int i = s.indexOf("\"total\":");
+        if (i < 0) return 0;
+        int j = i + 8;
+        StringBuilder sb = new StringBuilder();
+        while (j < s.length() && Character.isDigit(s.charAt(j))) sb.append(s.charAt(j++));
+        try { return Integer.parseInt(sb.toString()); } catch (Exception e) { return 0; }
     }
 
     /**
-     * 取资源：先查磁盘，未命中则下载并写盘。
-     * 返回 null 表示这个 URL 不该走缓存（调用方自行放行）。
+     * 缓存一个分片：URL 属于某集时按序号落盘，否则退回平铺 sha1 存储。
+     * 返回该分片内容（缓存命中或刚下载的），失败返回 null。
      */
-    public Hit obtain(String url) {
-        if (!isCacheable(url)) return null;
-        File f = fileFor(url);
+    public byte[] cacheSegment(String url, String taskKey, int segIndex) {
+        File dir = taskDir(taskKey);
+        File f = new File(dir, String.format("seg_%04d.ts", segIndex));
         byte[] data = readAll(f);
         if (data != null && data.length > 0) {
-            /* 命中缓存，刷新一下时间戳便于 LRU 淘汰 */
             try { f.setLastModified(System.currentTimeMillis()); } catch (Exception ignored) { }
-            return new Hit(data, guessMime(url));
+            return data;
         }
         data = httpGet(url);
         if (data == null) return null;
@@ -88,56 +114,137 @@ public class SegmentCache {
             writeAll(f, data);
             trimIfNeeded();
         }
-        return new Hit(data, guessMime(url));
+        return data;
     }
 
-    /** 清空全部缓存。 */
+    /** 缓存密钥。 */
+    public byte[] cacheKey(String url, String taskKey) {
+        File dir = taskDir(taskKey);
+        File f = new File(dir, "key.bin");
+        byte[] data = readAll(f);
+        if (data != null && data.length > 0) return data;
+        data = httpGet(url);
+        if (data != null) writeAll(f, data);
+        return data;
+    }
+
+    /** m3u8 不落盘（有时效），只透传。 */
+    public byte[] fetchM3u8(String url) {
+        return httpGet(url);
+    }
+
+    /* ---------------- 列表 / 统计 ---------------- */
+
+    /** 列出所有缓存任务，返回 "taskKey|title|ep|cached|total|bytes" 行。 */
+    public String listTasks() {
+        File[] dirs = root.listFiles();
+        if (dirs == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (File d : dirs) {
+            if (!d.isDirectory()) continue;
+            byte[] mb = readAll(new File(d, "meta.json"));
+            if (mb == null) continue;
+            String meta = new String(mb);
+            String title = extract(meta, "\"title\":\"", "\"");
+            String ep = extract(meta, "\"ep\":", ",");
+            String total = extract(meta, "\"total\":", ",");
+            String ts = extract(meta, "\"ts\":", "}");
+            int cached = cachedCount(d.getName());
+            long bytes = dirSize(d);
+            if (sb.length() > 0) sb.append("\n");
+            String vid = extract(meta, "\"videoId\":", ",");
+            sb.append(d.getName()).append("|")
+              .append(title).append("|")
+              .append(ep).append("|")
+              .append(cached).append("|")
+              .append(total).append("|")
+              .append(bytes).append("|")
+              .append(ts).append("|")
+              .append(vid);
+        }
+        return sb.toString();
+    }
+
+    private static String extract(String s, String from, String to) {
+        int i = s.indexOf(from);
+        if (i < 0) return "";
+        int st = i + from.length();
+        int e = s.indexOf(to, st);
+        if (e < 0) e = s.length();
+        return s.substring(st, e).replace("\"", "");
+    }
+
+    private static long dirSize(File d) {
+        long t = 0;
+        File[] fs = d.listFiles();
+        if (fs != null) for (File f : fs) t += f.length();
+        return t;
+    }
+
+    /** 读取某集的任务目录（供 HlsDownloader 做合并用）。 */
+    public File dirOf(String taskKey) {
+        return new File(root, taskKey);
+    }
+
+    /* ---------------- 清理 ---------------- */
+
     public long clear() {
         long freed = 0;
-        File[] fs = dir.listFiles();
-        if (fs != null) {
-            for (File f : fs) {
-                freed += f.length();
-                try { f.delete(); } catch (Exception ignored) { }
+        File[] dirs = root.listFiles();
+        if (dirs != null) {
+            for (File d : dirs) {
+                freed += dirSize(d);
+                deleteTree(d);
             }
         }
         return freed;
     }
 
-    /** 当前缓存占用字节数。 */
-    public long size() {
-        long total = 0;
-        File[] fs = dir.listFiles();
-        if (fs != null) {
-            for (File f : fs) total += f.length();
-        }
-        return total;
+    /** 删除单集缓存。 */
+    public long clearTask(String taskKey) {
+        File d = new File(root, taskKey);
+        long freed = dirSize(d);
+        deleteTree(d);
+        return freed;
     }
 
-    /** 超出总容量时按最后修改时间从旧到新删除。 */
-    private void trimIfNeeded() {
-        File[] fs = dir.listFiles();
-        if (fs == null) return;
-        long total = 0;
-        for (File f : fs) total += f.length();
-        if (total <= MAX_TOTAL) return;
+    private static void deleteTree(File f) {
+        if (f.isDirectory()) {
+            File[] fs = f.listFiles();
+            if (fs != null) for (File c : fs) deleteTree(c);
+        }
+        try { f.delete(); } catch (Exception ignored) { }
+    }
 
-        java.util.Arrays.sort(fs, new java.util.Comparator<File>() {
+    public long size() {
+        long t = 0;
+        File[] dirs = root.listFiles();
+        if (dirs != null) for (File d : dirs) t += dirSize(d);
+        return t;
+    }
+
+    private void trimIfNeeded() {
+        File[] dirs = root.listFiles();
+        if (dirs == null) return;
+        long total = size();
+        if (total <= MAX_TOTAL) return;
+        Arrays.sort(dirs, new Comparator<File>() {
             @Override public int compare(File a, File b) {
                 return Long.compare(a.lastModified(), b.lastModified());
             }
         });
-        for (File f : fs) {
+        for (File d : dirs) {
             if (total <= MAX_TOTAL) break;
-            long len = f.length();
-            if (f.delete()) total -= len;
+            long len = dirSize(d);
+            deleteTree(d);
+            total -= len;
         }
     }
 
     /* ---------------- IO ---------------- */
 
-    private static byte[] readAll(File f) {
-        if (!f.exists()) return null;
+    static byte[] readAll(File f) {
+        if (f == null || !f.exists()) return null;
         InputStream in = null;
         try {
             in = new FileInputStream(f);
@@ -153,7 +260,7 @@ public class SegmentCache {
         }
     }
 
-    private static void writeAll(File f, byte[] data) {
+    static void writeAll(File f, byte[] data) {
         OutputStream out = null;
         try {
             File tmp = new File(f.getAbsolutePath() + ".tmp");
@@ -169,7 +276,7 @@ public class SegmentCache {
         }
     }
 
-    private static byte[] httpGet(String urlStr) {
+    static byte[] httpGet(String urlStr) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -191,5 +298,22 @@ public class SegmentCache {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    static String sha1(String s) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] h = md.digest(s.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : h) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return String.valueOf(s.hashCode());
+        }
+    }
+
+    static String jsonEsc(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 }

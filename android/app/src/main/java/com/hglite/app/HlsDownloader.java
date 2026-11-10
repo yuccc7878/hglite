@@ -222,6 +222,142 @@ public class HlsDownloader {
         }).start();
     }
 
+    /**
+     * 从已有缓存补齐并合并：只下载缺失分片，已缓存的分片直接复用。
+     * 适用于"边看边缓存 → 想保存时一键转存"的场景。
+     *
+     * @param taskKey    SegmentCache 的任务 key
+     * @param segDir     该集的缓存目录（含 seg_XXXX.ts / key.bin）
+     * @param m3u8Url    播放列表（可能已过期，失效时会重新拉）
+     */
+    public static void finishFromCache(String taskKey, File segDir, String m3u8Url,
+                                       String title, String outName,
+                                       Progress cb, File cacheDir) {
+        new Thread(() -> {
+            File ts = new File(cacheDir, outName + ".ts");
+            File outDir = new File(cacheDir.getParentFile(), "out");
+            try {
+                if (!outDir.exists()) outDir.mkdirs();
+                File out = new File(outDir, outName + ".mp4");
+
+                cb.onProgress(0, 0, 0, "读取播放列表…");
+                String playUrl = m3u8Url;
+                String playlist = httpGetString(playUrl);
+                if (playlist.contains("#EXT-X-STREAM-INF")) {
+                    String sub = firstNonCommentUrl(playlist);
+                    if (sub != null) {
+                        playUrl = resolve(playUrl, sub);
+                        playlist = httpGetString(playUrl);
+                    }
+                }
+                final String fPlayUrl = playUrl;
+
+                byte[] key = null;
+                byte[] iv = null;
+                Matcher km = Pattern.compile(
+                        "#EXT-X-KEY:METHOD=AES-128,URI=\"([^\"]+)\"(?:,IV=0x([0-9a-fA-F]+))?")
+                        .matcher(playlist);
+                if (km.find()) {
+                    File kf = new File(segDir, "key.bin");
+                    key = SegmentCache.readAll(kf);
+                    if (key == null) {
+                        key = httpGetBytes(resolve(fPlayUrl, km.group(1)));
+                        if (key != null) SegmentCache.writeAll(kf, key);
+                    }
+                    if (km.group(2) != null) iv = hexToBytes(km.group(2));
+                }
+
+                List<String> segUrls = new ArrayList<>();
+                for (String line : playlist.split("\n")) {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWith("#")) continue;
+                    segUrls.add(resolve(fPlayUrl, line));
+                }
+                int total = segUrls.size();
+                if (total == 0) { cb.onError("播放列表里没有分片"); return; }
+
+                /* 先统计已有多少片，缺的才下载 */
+                int have = 0;
+                for (int i = 0; i < total; i++) {
+                    File f = new File(segDir, String.format("seg_%04d.ts", i));
+                    if (f.exists() && f.length() > 0) have++;
+                }
+                cb.onProgress(1, have, total,
+                        "已有缓存 " + have + "/" + total + "，补齐剩余…");
+
+                final byte[] fKey = key;
+                final byte[] fIv = iv;
+                final List<String> fUrls = segUrls;
+                final File fDir = segDir;
+
+                int missing = total - have;
+                if (missing > 0) {
+                    int threads = Math.min(6, missing);
+                    ExecutorService pool = Executors.newFixedThreadPool(threads);
+                    List<Future<Integer>> futures = new ArrayList<>();
+                    for (int i = 0; i < total; i++) {
+                        final int idx = i;
+                        File f = new File(segDir, String.format("seg_%04d.ts", i));
+                        if (f.exists() && f.length() > 0) continue;
+                        futures.add(pool.submit(new Callable<Integer>() {
+                            @Override public Integer call() {
+                                try {
+                                    byte[] raw = httpGetBytes(fUrls.get(idx));
+                                    if (fKey != null) raw = decryptAes(raw, fKey, fIv, idx);
+                                    SegmentCache.writeAll(
+                                            new File(fDir, String.format("seg_%04d.ts", idx)), raw);
+                                    return 1;
+                                } catch (Exception e) {
+                                    return 0;
+                                }
+                            }
+                        }));
+                    }
+                    int done = 0;
+                    for (Future<Integer> fu : futures) {
+                        try { fu.get(); } catch (Exception ignored) { }
+                        done++;
+                        if (done % 3 == 0 || done == futures.size()) {
+                            cb.onProgress(1, have + done, total,
+                                    "下载分片 " + (have + done) + "/" + total);
+                        }
+                    }
+                    pool.shutdown();
+                }
+
+                /* 按序拼接全部分片 */
+                cb.onProgress(2, total, total, "合并分片…");
+                FileOutputStream fos = new FileOutputStream(ts);
+                int ok = 0;
+                for (int i = 0; i < total; i++) {
+                    File f = new File(segDir, String.format("seg_%04d.ts", i));
+                    byte[] d = SegmentCache.readAll(f);
+                    if (d != null && d.length > 0) { fos.write(d); ok++; }
+                }
+                fos.flush();
+                fos.close();
+                if (ok == 0) { cb.onError("没有可用分片"); return; }
+
+                cb.onProgress(3, total, total, "封装 MP4…");
+                boolean remuxOk = remuxToMp4(ts, out);
+                if (remuxOk) {
+                    long sz = out.length();
+                    try { ts.delete(); } catch (Exception ignored) { }
+                    cb.onDone(out.getAbsolutePath(), sz);
+                } else {
+                    File fallback = new File(outDir, outName + ".ts");
+                    try {
+                        if (fallback.exists()) fallback.delete();
+                        ts.renameTo(fallback);
+                    } catch (Exception ignored) { }
+                    cb.onDone(fallback.getAbsolutePath(), fallback.length());
+                }
+            } catch (Exception e) {
+                cb.onError(String.valueOf(e.getMessage()));
+            }
+        }).start();
+    }
+
     /* ---------------- 工具 ---------------- */
 
     private static byte[] decryptAes(byte[] data, byte[] key, byte[] iv, int seq) throws Exception {

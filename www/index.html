@@ -159,6 +159,23 @@ a{color:var(--pri);text-decoration:none}
 .pctrls .spd{width:auto;min-width:42px;padding:0 5px;font-size:13px;font-weight:600;
   color:#fff;letter-spacing:.3px}
 .pctrls .fwd svg,.pctrls .rew svg{width:25px;height:25px}
+.cachehead{font-size:12px;color:#8a8a96;padding:14px 14px 6px}
+.crow{display:flex;align-items:center;gap:12px;padding:12px 14px;
+  border-bottom:1px solid var(--line)}
+.crow .cl{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.crow .cl b{font-size:13.5px;font-weight:500;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.crow .cl b em{font-style:normal;color:#8a8a96;font-size:12px}
+.crow .cl small{font-size:11.5px;color:#8a8a96}
+.cpbar{height:4px;border-radius:3px;background:#2a2a34;overflow:hidden}
+.cpbar i{display:block;height:100%;background:var(--pri);border-radius:3px;
+  transition:width .3s}
+.cbtns{flex:none;display:flex;flex-direction:column;gap:6px}
+.cbtns button{padding:6px 11px;border-radius:8px;font-size:12px;white-space:nowrap}
+.cbtns .csave{background:var(--pri);color:#fff}
+.cbtns .csave.full{background:#2f7d4f}
+.cbtns .cdel{background:#2a2a34;color:#b9b9c4}
+.cbtns button:active{opacity:.75}
 .cacherow{display:flex;align-items:center;gap:10px;margin-top:14px;
   padding:11px 12px;border:1px solid var(--line);border-radius:11px;background:var(--card)}
 .cacherow .cl{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
@@ -280,6 +297,17 @@ a{color:var(--pri);text-decoration:none}
     </div>
   </section>
 
+  <section class="page" id="pgCache">
+    <div class="top">
+      <h1>已缓存</h1>
+      <button class="iconbtn" id="btnCacheRefresh" aria-label="刷新"
+              style="width:auto;padding:0 8px;font-size:12.5px;color:var(--mut)">刷新</button>
+    </div>
+    <div class="scroll" id="cacheScroll">
+      <div id="cacheList"></div>
+      <div class="more" id="cacheMore"></div>
+    </div>
+  </section>
   <section class="page" id="pgFav">
     <div class="top">
       <h1>我的收藏</h1>
@@ -319,6 +347,11 @@ a{color:var(--pri);text-decoration:none}
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
       <path d="M12 4.6l2.3 4.7 5.2.8-3.8 3.7.9 5.2-4.6-2.4-4.6 2.4.9-5.2L4.5 10.1l5.2-.8z"/>
     </svg><span>收藏</span>
+  </button>
+  <button class="tab" data-p="cache">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/>
+    </svg><span>缓存</span>
   </button>
 </div>
 
@@ -568,11 +601,11 @@ var stack = [];
 function show(id) {
   var pgs = document.querySelectorAll('.page');
   for (var i = 0; i < pgs.length; i++) pgs[i].classList.toggle('on', pgs[i].id === id);
-  var isTab = (id === 'pgHome' || id === 'pgCate' || id === 'pgSearch' || id === 'pgFav');
+  var isTab = (id === 'pgHome' || id === 'pgCate' || id === 'pgSearch' || id === 'pgFav' || id === 'pgCache');
   $('#tabs').style.display = isTab ? 'flex' : 'none';
 }
 function go(p) {
-  var map = { home: 'pgHome', cate: 'pgCate', search: 'pgSearch', fav: 'pgFav' };
+  var map = { home: 'pgHome', cate: 'pgCate', search: 'pgSearch', fav: 'pgFav', cache: 'pgCache' };
   stack = [];
   show(map[p]);
   var tabs = document.querySelectorAll('.tab');
@@ -581,6 +614,7 @@ function go(p) {
   if (p === 'cate' && !$('#cateScroll').getAttribute('data-loaded')) loadCate();
   if (p === 'search') { renderHotChips(); setTimeout(function () { $('#qInput').focus(); }, 150); }
   if (p === 'fav') renderFav();
+  if (p === 'cache') renderCache();
 }
 /* 历史栈：只记录"次级页"(pgChan/pgDetail)，tab 页永远是栈底 */
 function currentPageId() {
@@ -588,7 +622,7 @@ function currentPageId() {
   return on ? on.id : 'pgHome';
 }
 function isTabPage(id) {
-  return id === 'pgHome' || id === 'pgCate' || id === 'pgSearch' || id === 'pgFav';
+  return id === 'pgHome' || id === 'pgCate' || id === 'pgSearch' || id === 'pgFav' || id === 'pgCache';
 }
 /* 进入次级页：把"从哪来"记进栈 */
 function push(id) {
@@ -622,7 +656,7 @@ function back() {
 }
 /* 底部 tab 高亮跟随当前页 */
 function syncTabHighlight(id) {
-  var map = { pgHome: 'home', pgCate: 'cate', pgSearch: 'search', pgFav: 'fav' };
+  var map = { pgHome: 'home', pgCate: 'cate', pgSearch: 'search', pgFav: 'fav', pgCache: 'cache' };
   var key = map[id] || '';
   var tabs = document.querySelectorAll('.tab');
   for (var i = 0; i < tabs.length; i++) {
@@ -947,6 +981,12 @@ function playEp(ep) {
   v.pause();
   v.removeAttribute('src');
   v.load();
+  /* 通知原生：后续分片归到这一集的缓存目录 */
+  try {
+    if (window.HG && window.HG.setPlayContext) {
+      window.HG.setPlayContext(curDetail.id, ep, curDetail.title || '');
+    }
+  } catch (e) {}
 
   // 标记当前集
   var eps = document.querySelectorAll('#detailEps .ep');
@@ -1180,6 +1220,9 @@ function closePlayer() {
     }
   }
   natLandscape(false);
+  try {
+    if (window.HG && window.HG.clearPlayContext) window.HG.clearPlayContext();
+  } catch (e) {}
 }
 
 /* ================= 全集直链 ================= */
@@ -1313,6 +1356,116 @@ function renderFav() {
   }
   grid.innerHTML = arr.map(function (v) { return cardHTML(v); }).join('');
   bindCards(grid);
+}
+
+/* ================= 缓存列表 ================= */
+function fmtMB(bytes) {
+  var mb = bytes / 1024 / 1024;
+  if (mb >= 1024) return (mb / 1024).toFixed(2) + ' GB';
+  return mb.toFixed(mb >= 100 ? 0 : 1) + ' MB';
+}
+var _cachedRows = [];
+function renderCache() {
+  var box = $('#cacheList');
+  var more = $('#cacheMore');
+  if (!box) return;
+  if (!window.HG || !window.HG.listCachedEps) {
+    box.innerHTML = '<div class="empty" style="padding:60px 0;text-align:center;color:#8a8a96">当前环境不支持缓存</div>';
+    more.textContent = '';
+    return;
+  }
+  var raw = '';
+  try { raw = window.HG.listCachedEps() || ''; } catch (e) { raw = ''; }
+
+  _cachedRows = [];
+  if (raw.trim()) {
+    raw.split('\n').forEach(function (line) {
+      if (!line.trim()) return;
+      var p = line.split('|');
+      if (p.length < 7) return;
+      _cachedRows.push({
+        key: p[0], title: p[1] || '未知', ep: parseInt(p[2], 10) || 0,
+        cached: parseInt(p[3], 10) || 0, total: parseInt(p[4], 10) || 0,
+        bytes: parseInt(p[5], 10) || 0, ts: parseInt(p[6], 10) || 0,
+        videoId: parseInt(p[7], 10) || 0
+      });
+    });
+  }
+
+  /* 按最近更新排序 */
+  _cachedRows.sort(function (a, b) { return b.ts - a.ts; });
+
+  if (!_cachedRows.length) {
+    box.innerHTML = '<div class="empty" style="padding:60px 0;text-align:center;color:#8a8a96;line-height:1.9">' +
+      '还没有缓存<br>' +
+      '<span style="font-size:12px">播放过的剧集会自动缓存，<br>看多少存多少，下次不费流量</span></div>';
+    more.textContent = '';
+    return;
+  }
+
+  var totalBytes = 0;
+  for (var i = 0; i < _cachedRows.length; i++) totalBytes += _cachedRows[i].bytes;
+
+  var html = '<div class="cachehead">共 ' + _cachedRows.length + ' 集 · ' + fmtMB(totalBytes) + '</div>';
+  html += _cachedRows.map(function (r, idx) {
+    var pct = r.total > 0 ? Math.round(r.cached * 100 / r.total) : 0;
+    var full = r.total > 0 && r.cached >= r.total;
+    var label = full ? '已缓存完整' :
+      (r.total > 0 ? '已缓存 ' + r.cached + '/' + r.total + '（' + pct + '%）' : '缓存中');
+    return '<div class="crow" data-idx="' + idx + '">' +
+      '<div class="cl">' +
+        '<b>' + esc(r.title) + ' <em>第' + r.ep + '集</em></b>' +
+        '<div class="cpbar"><i style="width:' + pct + '%"></i></div>' +
+        '<small>' + label + ' · ' + fmtMB(r.bytes) + '</small>' +
+      '</div>' +
+      '<div class="cbtns">' +
+        '<button class="csave' + (full ? ' full' : '') + '" data-act="save" data-idx="' + idx + '">' +
+          (full ? '保存' : '补齐并保存') + '</button>' +
+        '<button class="cdel" data-act="del" data-idx="' + idx + '">删除</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  box.innerHTML = html;
+  more.textContent = '';
+
+  var btns = box.querySelectorAll('button[data-act]');
+  for (var j = 0; j < btns.length; j++) {
+    btns[j].onclick = function (e) {
+      e.stopPropagation();
+      var idx = parseInt(this.getAttribute('data-idx'), 10);
+      var row = _cachedRows[idx];
+      if (!row) return;
+      var act = this.getAttribute('data-act');
+      if (act === 'del') {
+        if (!confirm('删除《' + row.title + '》第' + row.ep + '集的缓存？')) return;
+        try {
+          var freed = window.HG.clearCacheTask(row.key);
+          toast('已释放 ' + freed + ' MB');
+        } catch (err) { toast('删除失败'); }
+        renderCache();
+      } else {
+        saveCachedEp(row);
+      }
+    };
+  }
+}
+
+/* 补齐并保存某一集：先取最新 m3u8，再交给原生补齐+合并 */
+function saveCachedEp(row) {
+  if (!window.HG || !window.HG.saveFromCache) { toast('当前环境不支持'); return; }
+  toast('准备保存 第' + row.ep + '集…', 2000);
+
+  /* m3u8 有 2 小时时效，必须重新取一次再合并 */
+  var vid = row.videoId;
+  if (!vid) { toast('缓存记录缺少剧集信息，请重新播放后再保存', 2500); return; }
+  api.play(vid, row.ep).then(function (d) {
+    var url = d && d.url;
+    if (!url) throw new Error('取不到播放地址');
+    window.HG.saveFromCache(row.key, url, row.title, row.ep);
+  }).catch(function (e) {
+    toast('失败：' + (e.message || '未知'));
+  });
 }
 
 /* ================= 封面下载 ================= */

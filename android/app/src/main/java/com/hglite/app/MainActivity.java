@@ -48,6 +48,14 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback fullscreenCallback;
     private long lastBackAt = 0L;
     private SegmentCache segCache;
+    /* 当前播放上下文：供分片缓存归档到正确的任务目录 */
+    private volatile String curTaskKey = null;
+    private volatile long curVideoId = 0L;
+    private volatile int curEp = 0;
+    private volatile String curVideoTitle = "";
+    /* 分片 URL -> 序号，由 m3u8 解析时填充 */
+    private final java.util.Map<String, Integer> segIndexMap =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -120,15 +128,46 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 String url = req.getUrl() == null ? null : req.getUrl().toString();
-                if (!SegmentCache.isCacheable(url)) return null;
+                if (url == null) return null;
+                String u = url.toLowerCase();
+                boolean isSeg = u.contains(".ts");
+                boolean isKey = u.contains("crypt.key");
+                boolean isM3u8 = u.contains(".m3u8");
+                if (!isSeg && !isKey && !isM3u8) return null;
+
                 try {
-                    SegmentCache.Hit hit = segCache.obtain(url);
-                    if (hit == null) return null;
+                    byte[] data = null;
+                    String mime;
+
+                    if (isM3u8) {
+                        /* m3u8 带时效，不缓存；但要记下分片总数用于进度展示 */
+                        data = segCache.fetchM3u8(url);
+                        mime = "application/vnd.apple.mpegurl";
+                        if (data != null && curTaskKey != null) {
+                            int n = countSegments(new String(data, "UTF-8"), url);
+                            if (n > 0) segCache.beginTask(curTaskKey, curVideoTitle,
+                                    curVideoId, curEp, n, url);
+                        }
+                    } else if (isKey) {
+                        mime = "application/octet-stream";
+                        data = curTaskKey != null
+                                ? segCache.cacheKey(url, curTaskKey)
+                                : SegmentCache.httpGet(url);
+                    } else {
+                        mime = "video/mp2t";
+                        if (curTaskKey != null) {
+                            int idx = segmentIndexOf(url);
+                            data = segCache.cacheSegment(url, curTaskKey, idx);
+                        } else {
+                            data = SegmentCache.httpGet(url);
+                        }
+                    }
+
+                    if (data == null) return null;
                     java.util.Map<String, String> hdrs = new java.util.HashMap<>();
                     hdrs.put("Access-Control-Allow-Origin", "*");
-                    hdrs.put("Cache-Control", "max-age=86400");
-                    return new WebResourceResponse(hit.mime, null,
-                            new ByteArrayInputStream(hit.data));
+                    return new WebResourceResponse(mime, null,
+                            new ByteArrayInputStream(data));
                 } catch (Exception e) {
                     return null;
                 }
@@ -308,6 +347,101 @@ public class MainActivity extends Activity {
             }, cacheDir);
         }
 
+        /** 播放开始时登记当前上下文，后续分片才会归档到这一集的目录里。 */
+        @JavascriptInterface
+        public void setPlayContext(long videoId, int ep, String title) {
+            curVideoId = videoId;
+            curEp = ep;
+            curVideoTitle = title == null ? "" : title;
+            curTaskKey = SegmentCache.taskKeyFor(videoId, ep);
+            segIndexMap.clear();
+        }
+
+        /** 播放结束/退出时清理上下文。 */
+        @JavascriptInterface
+        public void clearPlayContext() {
+            curTaskKey = null;
+            segIndexMap.clear();
+        }
+
+        /** 查询某集缓存进度，返回 "cached|total|bytes"。 */
+        @JavascriptInterface
+        public String cacheProgress(long videoId, int ep) {
+            try {
+                String key = SegmentCache.taskKeyFor(videoId, ep);
+                int c = segCache.cachedCount(key);
+                int t = segCache.totalCount(key);
+                long b = 0;
+                File d = segCache.dirOf(key);
+                File[] fs = d.listFiles();
+                if (fs != null) for (File f : fs) b += f.length();
+                return c + "|" + t + "|" + b;
+            } catch (Exception e) {
+                return "0|0|0";
+            }
+        }
+
+        /** 列出所有已缓存的集，每行 "taskKey|title|ep|cached|total|bytes|ts"。 */
+        @JavascriptInterface
+        public String listCachedEps() {
+            try { return segCache.listTasks(); } catch (Exception e) { return ""; }
+        }
+
+        /** 把某集缓存补齐并合并成 MP4 存到相册。 */
+        @JavascriptInterface
+        public void saveFromCache(String taskKey, String m3u8Url, String title, int ep) {
+            final MainActivity act = MainActivity.this;
+            File segDir = segCache.dirOf(taskKey);
+            File cacheDir = new File(getCacheDir(), "hls");
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+            String safe = (title == null ? "video" : title)
+                    .replaceAll("[\\\\/:*?\"<>|]", "_") + "_第" + ep + "集";
+
+            HlsDownloader.finishFromCache(taskKey, segDir, m3u8Url, title, safe,
+                new HlsDownloader.Progress() {
+                    private void t(final String m) {
+                        runOnUiThread(() -> Toast.makeText(act, m, Toast.LENGTH_SHORT).show());
+                    }
+                    @Override
+                    public void onProgress(int stage, int done, int total, String message) {
+                        if (stage == 1 && total > 0) {
+                            int pct = (int) (done * 100L / total);
+                            if (done == total || pct % 20 == 0) t(message + "（" + pct + "%）");
+                        } else if (stage >= 2) {
+                            t(message);
+                        }
+                    }
+                    @Override
+                    public void onDone(String path, long bytes) {
+                        File src = new File(path);
+                        String name = src.getName();
+                        boolean isVideo = name.toLowerCase().endsWith(".mp4");
+                        String published = publishToMediaStore(src, name, isVideo);
+                        runOnUiThread(() -> Toast.makeText(act,
+                                published != null
+                                    ? ("已保存到 相册/" + published + "（" + (bytes / 1024 / 1024) + " MB）")
+                                    : ("已保存到 App 目录：" + name),
+                                Toast.LENGTH_LONG).show());
+                    }
+                    @Override
+                    public void onError(String message) {
+                        runOnUiThread(() -> Toast.makeText(act,
+                                "保存失败：" + message, Toast.LENGTH_LONG).show());
+                    }
+                }, cacheDir);
+        }
+
+        /** 删除某一集的缓存。 */
+        @JavascriptInterface
+        public String clearCacheTask(String taskKey) {
+            try {
+                long b = segCache.clearTask(taskKey);
+                return String.format(java.util.Locale.US, "%.1f", b / 1024.0 / 1024.0);
+            } catch (Exception e) {
+                return "0.0";
+            }
+        }
+
         /** 当前缓存占用（MB，保留一位小数） */
         @JavascriptInterface
         public String cacheSizeMb() {
@@ -375,6 +509,46 @@ public class MainActivity extends Activity {
             }
             return 24;
         }
+    }
+
+    /** 从 m3u8 文本统计分片数，并把分片 URL 与序号登记到 segIndexMap。 */
+    private int countSegments(String playlist, String baseUrl) {
+        int n = 0;
+        for (String line : playlist.split("\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            String abs = resolveUrl(baseUrl, t);
+            segIndexMap.put(abs, n);
+            n++;
+        }
+        return n;
+    }
+
+    /** 相对路径补全为绝对 URL。 */
+    private static String resolveUrl(String base, String rel) {
+        try {
+            if (rel.startsWith("http://") || rel.startsWith("https://")) return rel;
+            java.net.URL b = new java.net.URL(base);
+            if (rel.startsWith("/")) {
+                return b.getProtocol() + "://" + b.getAuthority() + rel;
+            }
+            return base.substring(0, base.lastIndexOf('/') + 1) + rel;
+        } catch (Exception e) {
+            return rel;
+        }
+    }
+
+    /** 取分片在该集中的序号（0 起）。找不到时按 URL 里的数字兜底。 */
+    private int segmentIndexOf(String url) {
+        Integer v = segIndexMap.get(url);
+        if (v != null) return v;
+        /* 兜底：从文件名里的数字推断，如 xxx_0007.ts */
+        java.util.regex.Matcher m =
+                java.util.regex.Pattern.compile("(\\d{1,6})\\.ts").matcher(url);
+        if (m.find()) {
+            try { return Integer.parseInt(m.group(1)); } catch (Exception ignored) { }
+        }
+        return 0;
     }
 
     /**
