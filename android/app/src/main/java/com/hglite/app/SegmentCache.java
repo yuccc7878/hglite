@@ -100,21 +100,76 @@ public class SegmentCache {
      * 缓存一个分片：URL 属于某集时按序号落盘，否则退回平铺 sha1 存储。
      * 返回该分片内容（缓存命中或刚下载的），失败返回 null。
      */
-    public byte[] cacheSegment(String url, String taskKey, int segIndex) {
+    /**
+     * 取分片（供播放器使用）。
+     *
+     * 磁盘上统一存"明文 TS"，合并保存时可直接拼接；
+     * 但 hls.js 拿到密文会自己解密，所以：
+     *   - 有加密：磁盘写明文，返回原始密文给 hls.js
+     *   - 无加密：磁盘写原样，返回原样
+     */
+    public byte[] cacheSegment(String url, String taskKey, int segIndex,
+                               byte[] key, byte[] iv) {
         File dir = taskDir(taskKey);
         File f = new File(dir, String.format("seg_%04d.ts", segIndex));
-        byte[] data = readAll(f);
-        if (data != null && data.length > 0) {
+
+        byte[] plain = readAll(f);
+        if (plain != null && plain.length > 0 && looksLikeTs(plain)) {
             try { f.setLastModified(System.currentTimeMillis()); } catch (Exception ignored) { }
-            return data;
+            if (key == null) return plain;
+        } else if (plain != null && plain.length > 0) {
+            /* 旧版本留下的密文，丢弃重下 */
+            try { f.delete(); } catch (Exception ignored) { }
         }
-        data = httpGet(url);
-        if (data == null) return null;
-        if (data.length <= MAX_ENTRY) {
-            writeAll(f, data);
-            trimIfNeeded();
+
+        byte[] raw = httpGet(url);
+        if (raw == null) return null;
+
+        if (key == null) {
+            if (raw.length <= MAX_ENTRY) { writeAll(f, raw); trimIfNeeded(); }
+            return raw;
         }
-        return data;
+
+        byte[] dec = HlsDownloader.decrypt(raw, key, iv, segIndex);
+        if (dec != null && looksLikeTs(dec)) {
+            if (dec.length <= MAX_ENTRY) { writeAll(f, dec); trimIfNeeded(); }
+        }
+        /* 播放器要的是原始（加密）字节，交给 hls.js 自己解 */
+        return raw;
+    }
+
+    /**
+     * 取明文分片（供合并保存使用）。
+     * 已缓存且为明文时直接返回，否则下载并解密。
+     */
+    public byte[] plainSegment(String url, String taskKey, int segIndex,
+                               byte[] key, byte[] iv) {
+        File dir = taskDir(taskKey);
+        File f = new File(dir, String.format("seg_%04d.ts", segIndex));
+
+        byte[] plain = readAll(f);
+        if (plain != null && plain.length > 0 && looksLikeTs(plain)) return plain;
+
+        byte[] raw = httpGet(url);
+        if (raw == null) return null;
+        if (key == null) return raw;
+
+        byte[] dec = HlsDownloader.decrypt(raw, key, iv, segIndex);
+        if (dec != null && looksLikeTs(dec)) {
+            if (dec.length <= MAX_ENTRY) { writeAll(f, dec); trimIfNeeded(); }
+            return dec;
+        }
+        return null;
+    }
+
+    /** 粗判是否为 TS：首字节与 188 对齐处都应是 0x47。 */
+    static boolean looksLikeTs(byte[] b) {
+        if (b == null || b.length < 188 * 2) return false;
+        if ((b[0] & 0xFF) != 0x47) return false;
+        for (int i = 188; i < b.length && i < 188 * 6; i += 188) {
+            if ((b[i] & 0xFF) != 0x47) return false;
+        }
+        return true;
     }
 
     /** 缓存密钥。 */

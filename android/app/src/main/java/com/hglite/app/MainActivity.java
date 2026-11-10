@@ -56,6 +56,9 @@ public class MainActivity extends Activity {
     /* 分片 URL -> 序号，由 m3u8 解析时填充 */
     private final java.util.Map<String, Integer> segIndexMap =
             new java.util.concurrent.ConcurrentHashMap<>();
+    /* 当前播放用的 AES 密钥与 IV，收到 crypt.key 和 m3u8 时填充 */
+    private volatile byte[] curAesKey = null;
+    private volatile byte[] curAesIv = null;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -143,21 +146,31 @@ public class MainActivity extends Activity {
                         /* m3u8 带时效，不缓存；但要记下分片总数用于进度展示 */
                         data = segCache.fetchM3u8(url);
                         mime = "application/vnd.apple.mpegurl";
-                        if (data != null && curTaskKey != null) {
-                            int n = countSegments(new String(data, "UTF-8"), url);
-                            if (n > 0) segCache.beginTask(curTaskKey, curVideoTitle,
-                                    curVideoId, curEp, n, url);
+                        if (data != null) {
+                            String text = new String(data, "UTF-8");
+                            /* 抓 IV（同一条 m3u8 内 IV 固定） */
+                            java.util.regex.Matcher im = java.util.regex.Pattern
+                                    .compile("IV=0x([0-9a-fA-F]{32})").matcher(text);
+                            if (im.find()) curAesIv = hexToBytes(im.group(1));
+                            if (curTaskKey != null) {
+                                int n = countSegments(text, url);
+                                if (n > 0) segCache.beginTask(curTaskKey, curVideoTitle,
+                                        curVideoId, curEp, n, url);
+                            }
                         }
                     } else if (isKey) {
                         mime = "application/octet-stream";
                         data = curTaskKey != null
                                 ? segCache.cacheKey(url, curTaskKey)
                                 : SegmentCache.httpGet(url);
+                        /* 记住密钥，供后续解密/合并使用 */
+                        if (data != null && data.length == 16) curAesKey = data;
                     } else {
                         mime = "video/mp2t";
                         if (curTaskKey != null) {
                             int idx = segmentIndexOf(url);
-                            data = segCache.cacheSegment(url, curTaskKey, idx);
+                            data = segCache.cacheSegment(url, curTaskKey, idx,
+                                    curAesKey, curAesIv);
                         } else {
                             data = SegmentCache.httpGet(url);
                         }
@@ -355,6 +368,8 @@ public class MainActivity extends Activity {
             curVideoTitle = title == null ? "" : title;
             curTaskKey = SegmentCache.taskKeyFor(videoId, ep);
             segIndexMap.clear();
+            curAesKey = null;
+            curAesIv = null;
         }
 
         /** 播放结束/退出时清理上下文。 */
@@ -362,6 +377,8 @@ public class MainActivity extends Activity {
         public void clearPlayContext() {
             curTaskKey = null;
             segIndexMap.clear();
+            curAesKey = null;
+            curAesIv = null;
         }
 
         /** 查询某集缓存进度，返回 "cached|total|bytes"。 */
@@ -522,6 +539,16 @@ public class MainActivity extends Activity {
             n++;
         }
         return n;
+    }
+
+    /** 十六进制字符串转字节数组。 */
+    private static byte[] hexToBytes(String hex) {
+        int n = hex.length() / 2;
+        byte[] out = new byte[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
     }
 
     /** 相对路径补全为绝对 URL。 */

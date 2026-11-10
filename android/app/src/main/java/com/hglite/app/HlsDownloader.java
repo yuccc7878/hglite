@@ -303,9 +303,14 @@ public class HlsDownloader {
                             @Override public Integer call() {
                                 try {
                                     byte[] raw = httpGetBytes(fUrls.get(idx));
-                                    if (fKey != null) raw = decryptAes(raw, fKey, fIv, idx);
+                                    byte[] plain = raw;
+                                    if (fKey != null) {
+                                        byte[] d = decrypt(raw, fKey, fIv, idx);
+                                        if (d != null) plain = d;
+                                    }
+                                    if (!SegmentCache.looksLikeTs(plain)) return 0;
                                     SegmentCache.writeAll(
-                                            new File(fDir, String.format("seg_%04d.ts", idx)), raw);
+                                            new File(fDir, String.format("seg_%04d.ts", idx)), plain);
                                     return 1;
                                 } catch (Exception e) {
                                     return 0;
@@ -328,15 +333,25 @@ public class HlsDownloader {
                 /* 按序拼接全部分片 */
                 cb.onProgress(2, total, total, "合并分片…");
                 FileOutputStream fos = new FileOutputStream(ts);
-                int ok = 0;
+                int ok = 0, bad = 0;
                 for (int i = 0; i < total; i++) {
                     File f = new File(segDir, String.format("seg_%04d.ts", i));
                     byte[] d = SegmentCache.readAll(f);
-                    if (d != null && d.length > 0) { fos.write(d); ok++; }
+                    if (d != null && d.length > 0) {
+                        if (SegmentCache.looksLikeTs(d)) { fos.write(d); ok++; }
+                        else bad++;
+                    }
                 }
                 fos.flush();
                 fos.close();
-                if (ok == 0) { cb.onError("没有可用分片"); return; }
+                if (ok == 0) {
+                    cb.onError(bad > 0 ? "分片未解密，请重新播放该集后再试" : "没有可用分片");
+                    return;
+                }
+                if (bad > 0) {
+                    cb.onProgress(2, total, total,
+                            "有 " + bad + " 片异常，已跳过");
+                }
 
                 cb.onProgress(3, total, total, "封装 MP4…");
                 boolean remuxOk = remuxToMp4(ts, out);
@@ -359,6 +374,16 @@ public class HlsDownloader {
     }
 
     /* ---------------- 工具 ---------------- */
+
+    /** 供 SegmentCache 调用的解密入口，失败返回 null。 */
+    static byte[] decrypt(byte[] data, byte[] key, byte[] iv, int seq) {
+        if (data == null || key == null) return null;
+        try {
+            return decryptAes(data, key, iv, seq);
+        } catch (Exception e) {
+            return null;
+        }
+    }
 
     private static byte[] decryptAes(byte[] data, byte[] key, byte[] iv, int seq) throws Exception {
         Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
