@@ -493,8 +493,29 @@ function looksLikeImage(u8) {
   return false;
 }
 /* 解密单个封面，返回 objectURL */
-function decodeCover(url) {
-  if (!url) return Promise.reject(new Error('no url'));
+/* /api/home 返回的 cover 是相对路径（如 /upload_01/xiao/...png），
+   且不带 auth_key。实测 pic.drleao.cn 直连不需要签名，补全前缀即可。 */
+var COVER_HOST = 'https://pic.drleao.cn';
+
+function normalizeCover(url) {
+  if (!url) return url;
+  var u = String(url).trim();
+  if (/^https?:\/\//i.test(u)) return u;
+  if (u.charAt(0) === '/') return COVER_HOST + u;
+  return COVER_HOST + '/' + u;
+}
+
+/* 根据解密后的字节判断真实类型，PNG 不能用 image/jpeg 的 Blob */
+function sniffMime(u8) {
+  if (!u8 || u8.length < 4) return 'image/jpeg';
+  if (u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E && u8[3] === 0x47) return 'image/png';
+  if (u8[0] === 0x52 && u8[1] === 0x49 && u8[8] === 0x57 && u8[9] === 0x45) return 'image/webp';
+  return 'image/jpeg';
+}
+
+function decodeCover(rawUrl) {
+  if (!rawUrl) return Promise.reject(new Error('no url'));
+  var url = normalizeCover(rawUrl);
   if (_coverCache[url]) return Promise.resolve(_coverCache[url]);
   if (_coverTasks[url]) return _coverTasks[url];
 
@@ -506,13 +527,13 @@ function decodeCover(url) {
     .then(function (buf) {
       var raw = new Uint8Array(buf);
       /* 已经是明文图片就不用解 */
-      if (looksLikeImage(raw)) return new Blob([raw], { type: 'image/jpeg' });
+      if (looksLikeImage(raw)) return new Blob([raw], { type: sniffMime(raw) });
       /* 密文长度必须是 16 的倍数 */
       if (raw.length % 16 !== 0) throw new Error('bad cipher len');
       return getCoverKey().then(function (k) {
         return crypto.subtle.decrypt({ name: 'AES-CBC', iv: iv16() }, k, buf);
       }).then(function (plain) {
-        return new Blob([plain], { type: 'image/jpeg' });
+        return new Blob([plain], { type: sniffMime(new Uint8Array(plain)) });
       });
     })
     .then(function (blob) {
