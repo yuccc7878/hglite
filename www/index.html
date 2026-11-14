@@ -442,6 +442,7 @@ function edge(path, method, body) {
 
 var api = {
   feed:     function (p, s) { return edge('/api/videos?page=' + p + '&size=' + s); },
+  home:     function () { return edge('/api/home'); },
   category: function (c, p, s) { return edge('/api/videos/category/' + c + '?page=' + p + '&size=' + s); },
   rank:     function (k) { return edge('/api/ranks/' + k); },
   search:   function (q, p, s) { return edge('/api/search?q=' + encodeURIComponent(q) + '&page=' + p + '&size=' + s); },
@@ -687,6 +688,7 @@ function bindCards(root) {
 }
 
 /* ================= 首页 ================= */
+var seenIds = {};
 function loadingHTML() { return '<div class="loading"><div class="spin"></div></div>'; }
 function emptyHTML(msg, extra) {
   return '<div class="empty"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>' +
@@ -698,9 +700,10 @@ function loadHome() {
   secFeed.innerHTML = loadingHTML();
   Promise.all([
     api.rank('hot').catch(function () { return null; }),
-    api.feed(1, PAGE_SIZE)
+    api.home().catch(function () { return null; }),
+    api.feed(1, PAGE_SIZE).catch(function () { return null; })
   ]).then(function (res) {
-    var hot = res[0], feed = res[1];
+    var hot = res[0], home = res[1], feed = res[2];
     secFeed.setAttribute('data-loaded', '1');
     secFeed.setAttribute('data-page', '1');
 
@@ -712,11 +715,29 @@ function loadHome() {
       bindCards($('#secRank'));
     }
 
+    /* /api/home 的 latest 是唯一按发布时间排序的数据源，优先用它 */
+    var latest = null;
+    if (home && home.latest && home.latest.length) latest = home.latest;
+    else if (feed && feed.items && feed.items.length) latest = feed.items;
+    else latest = [];
+
+    seenIds = {};
+    for (var i = 0; i < latest.length; i++) seenIds[latest[i].id] = 1;
+
     secFeed.innerHTML =
       '<div class="hd"><b>最新上架</b><span>持续更新</span></div>' +
-      '<div class="grid" id="feedGrid">' + (feed.items || []).map(cardHTML).join('') + '</div>';
+      '<div class="grid" id="feedGrid">' + latest.map(cardHTML).join('') + '</div>';
     bindCards($('#feedGrid'));
-    updateMore(feed.pagination, '#homeMore', loadMoreHome, secFeed.getAttribute('data-page'));
+
+    var moreEl = $('#homeMore');
+    if (moreEl) {
+      moreEl.onclick = loadMoreHome;
+      if (home && latest.length) {
+        moreEl.textContent = '查看更多';
+      } else if (feed && feed.pagination) {
+        updateMore(feed.pagination, '#homeMore', loadMoreHome, 1);
+      }
+    }
   }).catch(function (e) {
     secFeed.innerHTML = emptyHTML('加载失败：' + e.message,
       '<br><br><button class="btn gh" style="max-width:170px;margin:0 auto" onclick="loadHome()">重试</button>');
@@ -726,14 +747,19 @@ function loadHome() {
 function loadMoreHome() {
   var secFeed = $('#secFeed');
   var next = Number(secFeed.getAttribute('data-page') || 1) + 1;
-  $('#homeMore').textContent = '加载中…';
+  var moreEl = $('#homeMore');
+  if (moreEl) moreEl.textContent = '加载中…';
   api.feed(next, PAGE_SIZE).then(function (d) {
     secFeed.setAttribute('data-page', String(next));
-    $('#feedGrid').insertAdjacentHTML('beforeend', (d.items || []).map(cardHTML).join(''));
-    bindCards($('#feedGrid'));
+    var fresh = (d.items || []).filter(function (v) { return !seenIds[v.id]; });
+    for (var i = 0; i < fresh.length; i++) seenIds[fresh[i].id] = 1;
+    if (fresh.length) {
+      $('#feedGrid').insertAdjacentHTML('beforeend', fresh.map(cardHTML).join(''));
+      bindCards($('#feedGrid'));
+    }
     updateMore(d.pagination, '#homeMore', loadMoreHome, next);
   }).catch(function () {
-    $('#homeMore').textContent = '加载失败，点此重试';
+    if (moreEl) moreEl.textContent = '加载失败，点此重试';
   });
 }
 
