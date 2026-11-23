@@ -76,6 +76,9 @@ a{color:var(--pri);text-decoration:none}
   overflow:hidden;min-height:42px}
 .card .hot{padding:0 8px 8px;font-size:10.5px;color:var(--mut)}
 
+.sortbar{display:flex;gap:8px;padding:10px 14px 2px}
+.sort-chip{font-size:12px;color:var(--mut);padding:4px 12px;border-radius:14px;border:1px solid rgba(127,127,127,.3);cursor:pointer;user-select:none}
+.sort-chip.on{color:#fff;background:var(--acc,#e8457a);border-color:transparent}
 .sect{margin-bottom:6px}
 .sect .hd{display:flex;align-items:center;gap:8px;padding:14px 14px 4px}
 .sect .hd b{font-size:15px;font-weight:600}
@@ -256,6 +259,12 @@ a{color:var(--pri);text-decoration:none}
       </button>
     </div>
     <div class="scroll" id="homeScroll">
+      <div class="sortbar" id="sortBar">
+        <span class="sort-chip on" data-sort="new">最新</span>
+        <span class="sort-chip" data-sort="hot">最热</span>
+        <span class="sort-chip" data-sort="score">评分</span>
+        <span class="sort-chip" data-sort="eps">集数</span>
+      </div>
       <div class="sect" id="secRank"></div>
       <div class="sect" id="secFeed"></div>
       <div class="more" id="homeMore"></div>
@@ -495,12 +504,21 @@ function looksLikeImage(u8) {
 /* 解密单个封面，返回 objectURL */
 /* /api/home 返回的 cover 是相对路径（如 /upload_01/xiao/...png），
    且不带 auth_key。实测 pic.drleao.cn 直连不需要签名，补全前缀即可。 */
-var COVER_HOST = 'https://pic.drleao.cn';
+var COVER_HOSTS = ['https://pic.qnlycc.cn', 'https://pic.drleao.cn'];
+var COVER_HOST = COVER_HOSTS[0];
+function learnCoverHost(url) {
+  if (!url) return;
+  var m = String(url).match(/^(https?:\/\/[^/]+)/i);
+  if (m && m[1]) {
+    if (COVER_HOSTS.indexOf(m[1]) < 0) COVER_HOSTS.unshift(m[1]);
+    COVER_HOST = m[1];
+  }
+}
 
 function normalizeCover(url) {
   if (!url) return url;
   var u = String(url).trim();
-  if (/^https?:\/\//i.test(u)) return u;
+  if (/^https?:\/\//i.test(u)) { learnCoverHost(u); return u; }
   if (u.charAt(0) === '/') return COVER_HOST + u;
   return COVER_HOST + '/' + u;
 }
@@ -513,17 +531,34 @@ function sniffMime(u8) {
   return 'image/jpeg';
 }
 
+function fetchCoverBytes(url) {
+  var path = url;
+  var m = String(url).match(/^https?:\/\/[^/]+(\/.*)$/i);
+  if (m) path = m[1];
+  var hosts = COVER_HOSTS.slice(), i = 0;
+  function attempt() {
+    if (i >= hosts.length) return Promise.reject(new Error('all hosts failed'));
+    var u = hosts[i] + path; i++;
+    return fetch(u, { cache: 'force-cache' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.arrayBuffer();
+      })
+      .catch(function () {
+        if (hosts.length > 1) return attempt();
+        throw new Error('cover fetch failed');
+      });
+  }
+  return attempt();
+}
+
 function decodeCover(rawUrl) {
   if (!rawUrl) return Promise.reject(new Error('no url'));
   var url = normalizeCover(rawUrl);
   if (_coverCache[url]) return Promise.resolve(_coverCache[url]);
   if (_coverTasks[url]) return _coverTasks[url];
 
-  _coverTasks[url] = fetch(url, { cache: 'force-cache' })
-    .then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.arrayBuffer();
-    })
+  _coverTasks[url] = fetchCoverBytes(url)
     .then(function (buf) {
       var raw = new Uint8Array(buf);
       /* 已经是明文图片就不用解 */
@@ -688,6 +723,7 @@ function syncTabHighlight(id) {
 
 /* ================= 卡片 ================= */
 function cardHTML(v) {
+  var vid = v.id != null ? v.id : v.video_id;
   var cover = v.cover ? esc(v.cover) : '';
   var ep = v.episode_count ? '<span class="ep">' + v.episode_count + '集</span>' : '';
   var du = (!v.episode_count && v.duration) ? '<span class="du">' + fmtDur(v.duration) + '</span>' : '';
@@ -695,7 +731,7 @@ function cardHTML(v) {
     ? '<img data-cover="' + cover + '" alt="" referrerpolicy="no-referrer">'
     : '';
   var hot = v.hot ? '<div class="hot">' + fmtHot(v.hot) + '热度</div>' : '';
-  return '<div class="card" data-id="' + v.id + '">' +
+  return '<div class="card" data-id="' + vid + '">' +
     '<div class="ph"><div class="sk"></div>' + img + ep + du + '</div>' +
     '<div class="ti">' + esc(v.title) + '</div>' + hot + '</div>';
 }
@@ -714,6 +750,73 @@ function loadingHTML() { return '<div class="loading"><div class="spin"></div></
 function emptyHTML(msg, extra) {
   return '<div class="empty"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>' +
     esc(msg) + (extra || '') + '</div>';
+}
+
+/* ===== 本地排序引擎 ===== */
+var ALL_VIDEOS = null, ALL_SORTED = [], SORT_KEY = 'new';
+var SORT_ACTIVE = false, SORT_LOADED = false, SORT_LOADING = false;
+function sortValue(v, key) {
+  if (key === 'hot') return Number(v.hot) || 0;
+  if (key === 'score') return Number(v.score) || 0;
+  if (key === 'eps') return Number(v.episode_count || v.total_episodes) || 0;
+  var t = v.new_at || v.last_ep_at || v.created_at;
+  if (t) { var ts = Date.parse(t); if (ts) return ts; }
+  return Number(v.id != null ? v.id : v.video_id) || 0;
+}
+function sortedList() {
+  var arr = (ALL_VIDEOS || []).slice();
+  arr.sort(function (a, b) { return sortValue(b, SORT_KEY) - sortValue(a, SORT_KEY); });
+  return arr;
+}
+function renderSorted() {
+  ALL_SORTED = sortedList();
+  var grid = $('#feedGrid');
+  if (!grid) return;
+  grid.innerHTML = ALL_SORTED.slice(0, PAGE_SIZE).map(cardHTML).join('');
+  bindCards(grid);
+  var more = $('#homeMore');
+  if (!more) return;
+  if (ALL_SORTED.length > PAGE_SIZE) {
+    more.textContent = '加载更多（' + PAGE_SIZE + '/' + ALL_SORTED.length + '）';
+    more.onclick = loadMoreHome;
+  } else {
+    more.textContent = '已到底 · 共 ' + ALL_SORTED.length + ' 部';
+    more.onclick = null;
+  }
+}
+function loadAllAndSort(cb) {
+  if (SORT_LOADED) { if (cb) cb(); return; }
+  if (SORT_LOADING) return;
+  SORT_LOADING = true; ALL_VIDEOS = [];
+  var page = 1, maxPages = 30, seen = {};
+  function step() {
+    api.feed(page, 100).then(function (d) {
+      var items = (d && d.items) || [];
+      for (var i = 0; i < items.length; i++) {
+        var id = items[i].id != null ? items[i].id : items[i].video_id;
+        if (id != null && !seen[id]) { seen[id] = 1; ALL_VIDEOS.push(items[i]); }
+      }
+      var pages = (d && d.pagination && d.pagination.pages) || 1;
+      if (page < pages && page < maxPages && items.length) { page++; step(); }
+      else { SORT_LOADED = true; SORT_LOADING = false; if (cb) cb(); }
+    }).catch(function () { SORT_LOADING = false; if (cb) cb(); });
+  }
+  step();
+}
+function bindSortChips() {
+  var chips = document.querySelectorAll('.sort-chip');
+  for (var i = 0; i < chips.length; i++) {
+    chips[i].onclick = function () {
+      SORT_KEY = this.getAttribute('data-sort') || 'new';
+      SORT_ACTIVE = true;
+      var all = document.querySelectorAll('.sort-chip');
+      for (var j = 0; j < all.length; j++) all[j].classList.remove('on');
+      this.classList.add('on');
+      var grid = $('#feedGrid');
+      if (grid) grid.innerHTML = loadingHTML();
+      loadAllAndSort(renderSorted);
+    };
+  }
 }
 
 function loadHome() {
@@ -743,7 +846,7 @@ function loadHome() {
     else latest = [];
 
     seenIds = {};
-    for (var i = 0; i < latest.length; i++) seenIds[latest[i].id] = 1;
+    for (var i = 0; i < latest.length; i++) { var _id = latest[i].id != null ? latest[i].id : latest[i].video_id; if (_id != null) seenIds[_id] = 1; }
 
     secFeed.innerHTML =
       '<div class="hd"><b>最新上架</b><span>持续更新</span></div>' +
@@ -759,6 +862,7 @@ function loadHome() {
         updateMore(feed.pagination, '#homeMore', loadMoreHome, 1);
       }
     }
+    bindSortChips();
   }).catch(function (e) {
     secFeed.innerHTML = emptyHTML('加载失败：' + e.message,
       '<br><br><button class="btn gh" style="max-width:170px;margin:0 auto" onclick="loadHome()">重试</button>');
@@ -766,14 +870,34 @@ function loadHome() {
 }
 
 function loadMoreHome() {
+  if (SORT_ACTIVE && ALL_SORTED.length) {
+    var grid = $('#feedGrid');
+    var shown = grid ? grid.querySelectorAll('.card').length : 0;
+    var nextShown = shown + PAGE_SIZE;
+    var slice = ALL_SORTED.slice(shown, nextShown);
+    if (grid && slice.length) {
+      grid.insertAdjacentHTML('beforeend', slice.map(cardHTML).join(''));
+      bindCards(grid);
+    }
+    var more = $('#homeMore');
+    if (more) {
+      if (nextShown >= ALL_SORTED.length) {
+        more.textContent = '已到底 · 共 ' + ALL_SORTED.length + ' 部';
+        more.onclick = null;
+      } else {
+        more.textContent = '加载更多（' + nextShown + '/' + ALL_SORTED.length + '）';
+      }
+    }
+    return;
+  }
   var secFeed = $('#secFeed');
   var next = Number(secFeed.getAttribute('data-page') || 1) + 1;
   var moreEl = $('#homeMore');
   if (moreEl) moreEl.textContent = '加载中…';
   api.feed(next, PAGE_SIZE).then(function (d) {
     secFeed.setAttribute('data-page', String(next));
-    var fresh = (d.items || []).filter(function (v) { return !seenIds[v.id]; });
-    for (var i = 0; i < fresh.length; i++) seenIds[fresh[i].id] = 1;
+    var fresh = (d.items || []).filter(function (v) { return !seenIds[v.id != null ? v.id : v.video_id]; });
+    for (var i = 0; i < fresh.length; i++) { var _id = fresh[i].id != null ? fresh[i].id : fresh[i].video_id; if (_id != null) seenIds[_id] = 1; }
     if (fresh.length) {
       $('#feedGrid').insertAdjacentHTML('beforeend', fresh.map(cardHTML).join(''));
       bindCards($('#feedGrid'));
