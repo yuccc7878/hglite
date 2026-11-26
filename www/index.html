@@ -451,25 +451,17 @@ function edge(path, method, body) {
   });
 }
 
-/* /api/videos 返回 {items, pagination}；旧代码按裸数组处理，这里统一成数组 */
-function unwrapList(d) {
-  if (!d) return [];
-  if (Array.isArray(d)) return d;
-  if (Array.isArray(d.items)) return d.items;
-  return [];
-}
-
+/* 上游返回统一是 {items, pagination, ...}，调用方都按 d.items / d.pagination 取值，
+   所以这里原样透传 data，不做任何裁剪 */
 var api = {
-  feed:     function (p, s) { return edge('/api/videos?page=' + p + '&size=' + s).then(unwrapList); },
+  feed:     function (p, s) { return edge('/api/videos?page=' + p + '&size=' + s); },
   home:     function () { return edge('/api/home'); },
   category: function (c, p, s) {
-    return edge('/api/videos/category/' + encodeURIComponent(c) + '?page=' + p + '&size=' + s)
-      .then(unwrapList);
+    return edge('/api/videos/category/' + encodeURIComponent(c) + '?page=' + p + '&size=' + s);
   },
-  rank:     function (k) { return edge('/api/ranks/' + k).then(unwrapList); },
+  rank:     function (k) { return edge('/api/ranks/' + k); },
   search:   function (q, p, s) {
-    return edge('/api/search?q=' + encodeURIComponent(q) + '&page=' + p + '&size=' + s)
-      .then(unwrapList);
+    return edge('/api/search?q=' + encodeURIComponent(q) + '&page=' + p + '&size=' + s);
   },
   video:    function (id) { return edge('/api/videos/' + id); },
   play:     function (id, ep) {
