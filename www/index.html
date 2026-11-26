@@ -406,15 +406,15 @@ a{color:var(--pri);text-decoration:none}
 <script>
 /* ================= 配置 ================= */
 var LINES = [
-  { name: '线路 A (io)',  base: 'https://huangguoai.io'   },
+  { name: '线路 A (com)', base: 'https://huangguoai.com'  },
   { name: '线路 B (ai)',  base: 'https://huangguoai.ai'   },
-  { name: '线路 C (com)', base: 'https://huangguoai.com'  }
+  { name: '线路 C (io)',  base: 'https://huangguoai.io'   }
 ];
+/* 上游 2026-11 调整：ai-huanlian / ai-mogai 已下线（HTTP 410 内容已下线），
+   首页 cate_rec 也只剩短剧(cate_id=24) / 漫剧(cate_id=25) 两类 */
 var CHANNELS = [
-  { cate: 'ai-duanju',   name: 'AI成人短剧', desc: '高能反转' },
-  { cate: 'ai-manju',    name: 'AI成人漫剧', desc: '国创漫剧' },
-  { cate: 'ai-huanlian', name: 'AI换脸',     desc: '换脸演绎' },
-  { cate: 'ai-mogai',    name: 'AI魔改',     desc: '脑洞大开' }
+  { cate: 'ai-duanju', name: 'AI成人短剧', desc: '高能反转' },
+  { cate: 'ai-manju',  name: 'AI成人漫剧', desc: '国创漫剧' }
 ];
 var HOT_WORDS = ['神瞳', '换脸', '母亲', '白洁', '漫剧', 'NTR', '人妻', '催眠', '姐姐', '魔改'];
 var PAGE_SIZE = 24;
@@ -430,31 +430,47 @@ function b64(str) {
   return btoa(bin);
 }
 
+/* 上游已停用 /api/edge/request 信封（返回 503「接口已停用」），改为直连 REST */
 function edge(path, method, body) {
-  var payload = { method: method || 'GET', path: path, body: '', content_type: '' };
-  if (body) {
-    payload.body = b64(JSON.stringify(body));
-    payload.content_type = 'application/json';
+  var opt = {
+    method: method || 'GET',
+    headers: { 'Accept': 'application/json', 'Referer': BASE + '/' }
+  };
+  if (body !== undefined && body !== null && (method || 'GET') !== 'GET') {
+    opt.headers['Content-Type'] = 'application/json';
+    opt.body = JSON.stringify(body);
   }
-  return fetch(BASE + '/api/edge/request', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Referer': BASE + '/' },
-    body: JSON.stringify(payload)
-  }).then(function (r) {
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.json();
-  }).then(function (j) {
-    if (j.status !== 1) throw new Error(j.msg || '接口异常');
-    return j.data;
+  return fetch(BASE + path, opt).then(function (r) {
+    return r.text().then(function (t) {
+      var j = null;
+      try { j = JSON.parse(t); } catch (e) {}
+      if (!j) throw new Error('HTTP ' + r.status + ' 响应非 JSON');
+      if (j.status !== 1) throw new Error(j.msg || ('接口异常 ' + r.status));
+      return j.data;
+    });
   });
 }
 
+/* /api/videos 返回 {items, pagination}；旧代码按裸数组处理，这里统一成数组 */
+function unwrapList(d) {
+  if (!d) return [];
+  if (Array.isArray(d)) return d;
+  if (Array.isArray(d.items)) return d.items;
+  return [];
+}
+
 var api = {
-  feed:     function (p, s) { return edge('/api/videos?page=' + p + '&size=' + s); },
+  feed:     function (p, s) { return edge('/api/videos?page=' + p + '&size=' + s).then(unwrapList); },
   home:     function () { return edge('/api/home'); },
-  category: function (c, p, s) { return edge('/api/videos/category/' + c + '?page=' + p + '&size=' + s); },
-  rank:     function (k) { return edge('/api/ranks/' + k); },
-  search:   function (q, p, s) { return edge('/api/search?q=' + encodeURIComponent(q) + '&page=' + p + '&size=' + s); },
+  category: function (c, p, s) {
+    return edge('/api/videos/category/' + encodeURIComponent(c) + '?page=' + p + '&size=' + s)
+      .then(unwrapList);
+  },
+  rank:     function (k) { return edge('/api/ranks/' + k).then(unwrapList); },
+  search:   function (q, p, s) {
+    return edge('/api/search?q=' + encodeURIComponent(q) + '&page=' + p + '&size=' + s)
+      .then(unwrapList);
+  },
   video:    function (id) { return edge('/api/videos/' + id); },
   play:     function (id, ep) {
     return edge('/api/videos/' + id + '/episodes/' + ep + '/playback', 'POST', {}).then(function (d) {
