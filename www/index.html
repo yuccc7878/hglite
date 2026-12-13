@@ -1111,10 +1111,11 @@ function playEp(ep) {
   v.pause();
   v.removeAttribute('src');
   v.load();
-  /* 通知原生：后续分片归到这一集的缓存目录 */
+  /* 通知原生：后续分片归到这一集的缓存目录。
+     id 传字符串，兼容 91 的复合 id（"duanju/10813"）。 */
   try {
     if (window.HG && window.HG.setPlayContext) {
-      window.HG.setPlayContext(curDetail.id, ep, curDetail.title || '');
+      window.HG.setPlayContext(String(curDetail.id), ep, curDetail.title || '');
     }
   } catch (e) {}
 
@@ -1139,7 +1140,19 @@ function playEp(ep) {
         enableWorker: true,
         lowLatencyMode: false,
         cacheEncryptionKeys: true,
-        backBufferLength: 30
+        backBufferLength: 30,
+        /* 黄豆单分片可达 6MB，91 分片多。限制并发与缓冲，
+           避免 WebView 里一次性拉太多大分片导致内存/超时 */
+        maxBufferSize: 30 * 1000 * 1000,
+        maxBufferHole: 0.5,
+        fragLoadingMaxRetry: 6,
+        fragLoadingRetryDelay: 800,
+        fragLoadingMaxRetryTimeout: 12000,
+        manifestLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 4,
+        /* 弱网/大分片下给足超时 */
+        fragLoadingTimeOut: 60000,
+        manifestLoadingTimeOut: 30000
       });
       hls.loadSource(url);
       hls.attachMedia(v);

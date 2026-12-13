@@ -50,15 +50,38 @@ public class MainActivity extends Activity {
     private SegmentCache segCache;
     /* 当前播放上下文：供分片缓存归档到正确的任务目录 */
     private volatile String curTaskKey = null;
+    private volatile String curVideoIdStr = "";
     private volatile long curVideoId = 0L;
     private volatile int curEp = 0;
     private volatile String curVideoTitle = "";
     /* 分片 URL -> 序号，由 m3u8 解析时填充 */
     private final java.util.Map<String, Integer> segIndexMap =
             new java.util.concurrent.ConcurrentHashMap<>();
-    /* 当前播放用的 AES 密钥与 IV，收到 crypt.key 和 m3u8 时填充 */
+    /* 当前播放用的 AES 密钥与 IV。
+     * 上游 key 按集变化，且 hls.js 会并发请求多个分片，
+     * 所以不能只用一个全局值 —— 按 taskKey 分别缓存，避免互相覆盖。 */
     private volatile byte[] curAesKey = null;
     private volatile byte[] curAesIv = null;
+    /* taskKey -> key / iv，供并发分片请求取用 */
+    private final java.util.Map<String, byte[]> aesKeyMap =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, byte[]> aesIvMap =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /* 上游 m3u8 与 crypt.key 的 URL 里带同一段 32 位 hash（/videos5/{hash}/...），
+       用它做索引可以精确匹配到分片所属的 key/iv，不依赖全局状态。
+       hash -> key / iv */
+    private final java.util.Map<String, byte[]> hashKeyMap =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, byte[]> hashIvMap =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 从 URL 里抽 /videos5/{32位hash}/ 段，抽不到返回 null */
+    private static String mediaHash(String url) {
+        if (url == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("/videos5/([0-9a-f]{32})/").matcher(url);
+        return m.find() ? m.group(1) : null;
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -138,6 +161,11 @@ public class MainActivity extends Activity {
                 boolean isM3u8 = u.contains(".m3u8");
                 if (!isSeg && !isKey && !isM3u8) return null;
 
+                /* 抓取本请求所属 taskKey 的快照，避免并发请求读到别的集/别的源的状态 */
+                final String taskKey = curTaskKey;
+                final long vidSnap = curVideoId;
+                final int epSnap = curEp;
+
                 try {
                     byte[] data = null;
                     String mime;
@@ -151,26 +179,52 @@ public class MainActivity extends Activity {
                             /* 抓 IV（同一条 m3u8 内 IV 固定） */
                             java.util.regex.Matcher im = java.util.regex.Pattern
                                     .compile("IV=0x([0-9a-fA-F]{32})").matcher(text);
-                            if (im.find()) curAesIv = hexToBytes(im.group(1));
-                            if (curTaskKey != null) {
+                            if (im.find()) {
+                                byte[] iv = hexToBytes(im.group(1));
+                                curAesIv = iv;
+                                if (taskKey != null) aesIvMap.put(taskKey, iv);
+                                /* 按 m3u8 的 hash 索引，供该集的 key 请求匹配 */
+                                String h = mediaHash(url);
+                                if (h != null) hashIvMap.put(h, iv);
+                            }
+                            if (taskKey != null) {
                                 int n = countSegments(text, url);
-                                if (n > 0) segCache.beginTask(curTaskKey, curVideoTitle,
-                                        curVideoId, curEp, n, url);
+                                if (n > 0) segCache.beginTask(taskKey, curVideoTitle,
+                                        vidSnap, epSnap, n, url);
                             }
                         }
                     } else if (isKey) {
                         mime = "application/octet-stream";
-                        data = curTaskKey != null
-                                ? segCache.cacheKey(url, curTaskKey)
+                        data = taskKey != null
+                                ? segCache.cacheKey(url, taskKey)
                                 : SegmentCache.httpGet(url);
                         /* 记住密钥，供后续解密/合并使用 */
-                        if (data != null && data.length == 16) curAesKey = data;
+                        if (data != null && data.length == 16) {
+                            curAesKey = data;
+                            if (taskKey != null) aesKeyMap.put(taskKey, data);
+                            /* 按 hash 索引：key URL 与 m3u8/分片同 hash */
+                            String h = mediaHash(url);
+                            if (h != null) hashKeyMap.put(h, data);
+                        }
                     } else {
                         mime = "video/mp2t";
-                        if (curTaskKey != null) {
+                        if (taskKey != null) {
                             int idx = segmentIndexOf(url);
-                            data = segCache.cacheSegment(url, curTaskKey, idx,
-                                    curAesKey, curAesIv);
+                            /* 解密参数优先级：
+                               1) 分片 URL 的 hash 精确匹配（最可靠，并发安全）
+                               2) 该 taskKey 缓存的值
+                               3) 全局兜底 */
+                            String h = mediaHash(url);
+                            byte[] k = null, v2 = null;
+                            if (h != null) {
+                                k = hashKeyMap.get(h);
+                                v2 = hashIvMap.get(h);
+                            }
+                            if (k == null) k = aesKeyMap.get(taskKey);
+                            if (v2 == null) v2 = aesIvMap.get(taskKey);
+                            if (k == null) k = curAesKey;
+                            if (v2 == null) v2 = curAesIv;
+                            data = segCache.cacheSegment(url, taskKey, idx, k, v2);
                         } else {
                             data = SegmentCache.httpGet(url);
                         }
@@ -262,7 +316,14 @@ public class MainActivity extends Activity {
             try {
                 android.content.pm.PackageInfo pi = getPackageManager()
                         .getPackageInfo(getPackageName(), 0);
-                return pi.versionName + " (" + pi.getLongVersionCode() + ")";
+                long code;
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    code = pi.getLongVersionCode();
+                } else {
+                    //noinspection deprecation
+                    code = pi.versionCode;
+                }
+                return pi.versionName + " (" + code + ")";
             } catch (Exception e) {
                 return "";
             }
@@ -372,16 +433,39 @@ public class MainActivity extends Activity {
             }, cacheDir);
         }
 
-        /** 播放开始时登记当前上下文，后续分片才会归档到这一集的目录里。 */
+        /** 播放开始时登记当前上下文，后续分片才会归档到这一集的目录里。
+         *  id 用 String 接收，兼容 91 的复合 id（如 "duanju/10813"）。 */
         @JavascriptInterface
-        public void setPlayContext(long videoId, int ep, String title) {
-            curVideoId = videoId;
+        public void setPlayContext(String videoId, int ep, String title) {
+            curVideoIdStr = videoId == null ? "" : videoId;
+            curVideoId = safeParseLong(videoId);
             curEp = ep;
             curVideoTitle = title == null ? "" : title;
-            curTaskKey = SegmentCache.taskKeyFor(videoId, ep);
+            curTaskKey = SegmentCache.taskKeyFor(curVideoIdStr, ep);
             segIndexMap.clear();
             curAesKey = null;
             curAesIv = null;
+            aesKeyMap.clear();
+            aesIvMap.clear();
+            hashKeyMap.clear();
+            hashIvMap.clear();
+        }
+
+        /** 兼容旧调用（纯数字 id） */
+        @JavascriptInterface
+        public void setPlayContext(long videoId, int ep, String title) {
+            setPlayContext(String.valueOf(videoId), ep, title);
+        }
+
+        private long safeParseLong(String s) {
+            if (s == null) return 0L;
+            /* 复合 id 取最后一段数字 */
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(\\d+)\\s*$").matcher(s);
+            if (m.find()) {
+                try { return Long.parseLong(m.group(1)); } catch (Exception ignored) { }
+            }
+            return 0L;
         }
 
         /** 播放结束/退出时清理上下文。 */
@@ -391,6 +475,10 @@ public class MainActivity extends Activity {
             segIndexMap.clear();
             curAesKey = null;
             curAesIv = null;
+            aesKeyMap.clear();
+            aesIvMap.clear();
+            hashKeyMap.clear();
+            hashIvMap.clear();
         }
 
         /** 查询某集缓存进度，返回 "cached|total|bytes"。 */

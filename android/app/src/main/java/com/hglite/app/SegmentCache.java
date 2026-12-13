@@ -53,6 +53,17 @@ public class SegmentCache {
         return sha1("hg_" + videoId + "_" + ep);
     }
 
+    /** 支持复合 id（如 91 的 "duanju/10813"），保证不同源同号作品不共目录 */
+    public static String taskKeyFor(String videoIdStr, int ep) {
+        if (videoIdStr == null || videoIdStr.isEmpty()) return taskKeyFor(0L, ep);
+        /* 纯数字走原逻辑，保持已缓存数据可用 */
+        if (videoIdStr.matches("^\\d+$")) {
+            try { return taskKeyFor(Long.parseLong(videoIdStr), ep); }
+            catch (Exception ignored) { }
+        }
+        return sha1("hg_" + videoIdStr + "_" + ep);
+    }
+
     private File taskDir(String taskKey) {
         File d = new File(root, taskKey);
         if (!d.exists()) d.mkdirs();
@@ -133,9 +144,22 @@ public class SegmentCache {
         byte[] dec = HlsDownloader.decrypt(raw, key, iv, segIndex);
         if (dec != null && looksLikeTs(dec)) {
             if (dec.length <= MAX_ENTRY) { writeAll(f, dec); trimIfNeeded(); }
+        } else {
+            /* 解密失败：说明 key/iv 不对（典型原因是切集后用了旧 key）。
+               删掉该目录下的 key 缓存，下次会重新拉取。 */
+            purgeKeys(taskDir(taskKey));
         }
         /* 播放器要的是原始（加密）字节，交给 hls.js 自己解 */
         return raw;
+    }
+
+    /** 清掉某任务目录下的所有 key 缓存 */
+    public void purgeKeys(File dir) {
+        try {
+            File[] fs = dir.listFiles((d, n) -> n.startsWith("key_") && n.endsWith(".bin"));
+            if (fs == null) return;
+            for (File x : fs) { try { x.delete(); } catch (Exception ignored) { } }
+        } catch (Exception ignored) { }
     }
 
     /**
@@ -173,14 +197,38 @@ public class SegmentCache {
     }
 
     /** 缓存密钥。 */
+    /** 取 AES 密钥。
+     *  注意：上游 key 是「按集」变化的（同一作品不同集 key 不同），
+     *  所以缓存必须带 URL 指纹，不能只按 taskKey 存一个 key.bin，
+     *  否则切集后仍用旧 key 解密，表现为「有进度条有码率但画面出不来」。 */
     public byte[] cacheKey(String url, String taskKey) {
         File dir = taskDir(taskKey);
-        File f = new File(dir, "key.bin");
+        String fp = sha1(url);
+        File f = new File(dir, "key_" + fp.substring(0, 12) + ".bin");
+
         byte[] data = readAll(f);
-        if (data != null && data.length > 0) return data;
+        if (data != null && data.length == 16) return data;
+
         data = httpGet(url);
-        if (data != null) writeAll(f, data);
+        if (data != null && data.length == 16) {
+            writeAll(f, data);
+            /* 清理同目录下其它集的旧 key，避免堆积 */
+            trimOldKeys(dir, f.getName());
+        }
         return data;
+    }
+
+    /** 同目录只保留最近的若干 key 文件 */
+    private void trimOldKeys(File dir, String keepName) {
+        try {
+            File[] fs = dir.listFiles((d, n) -> n.startsWith("key_") && n.endsWith(".bin"));
+            if (fs == null || fs.length <= 4) return;
+            java.util.Arrays.sort(fs, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (int i = 4; i < fs.length; i++) {
+                if (fs[i].getName().equals(keepName)) continue;
+                try { fs[i].delete(); } catch (Exception ignored) { }
+            }
+        } catch (Exception ignored) { }
     }
 
     /** m3u8 不落盘（有时效），只透传。 */
