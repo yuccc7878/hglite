@@ -97,6 +97,15 @@ a{color:var(--pri);text-decoration:none}
 .searchbar input{flex:1;font-size:14.5px;min-width:0}
 .searchbar input::placeholder{color:#5f5f6b}
 .chips{display:flex;gap:7px;flex-wrap:wrap;padding:0 12px 12px}
+/* ===== 聚合搜索：按源分区 ===== */
+.srcsec{margin-bottom:4px}
+.srchead{display:flex;align-items:center;gap:7px;padding:14px 14px 6px}
+.srchead b{font-size:14.5px;font-weight:600}
+.srcdot{width:7px;height:7px;border-radius:50%;flex:none;display:block}
+.srccnt{font-size:11px;color:var(--mut);margin-left:auto}
+.srcfail{font-size:11px;color:#a05555;margin-left:auto;max-width:58%;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.srcfailbox{padding:10px 14px 18px;font-size:12px;color:#6a6a76}
 .chip{padding:6px 13px;border-radius:20px;background:var(--card);border:1px solid var(--line);
   font-size:12.5px;color:var(--mut)}
 .chip:active{background:#22222a;color:var(--on)}
@@ -304,7 +313,9 @@ a{color:var(--pri);text-decoration:none}
     </div>
     <div class="scroll" id="searchScroll">
       <div class="chips" id="hotChips"></div>
-      <div class="grid" id="searchGrid"></div>
+      <!-- 聚合搜索结果：按源分区展示 -->
+      <div id="searchSections"></div>
+      <div class="grid" id="searchGrid" style="display:none"></div>
       <div class="more" id="searchMore"></div>
     </div>
   </section>
@@ -966,7 +977,8 @@ var searchState = { q: '', page: 0, pages: 0, busy: false };
 function doSearch() {
   var q = $('#qInput').value.trim();
   if (!q) { toast('请输入关键词'); return; }
-  searchState = { q: q, page: 1, pages: 999, busy: false };
+  searchState = { q: q, page: 1, pages: 1, busy: false };
+  $('#searchSections').innerHTML = '';
   $('#searchGrid').innerHTML = '';
   $('#searchMore').textContent = '';
   $('#hotChips').style.display = 'none';
@@ -975,35 +987,79 @@ function doSearch() {
 
 function runSearch() {
   if (searchState.busy) return;
-  if (searchState.page > searchState.pages) return;
   searchState.busy = true;
+
+  var box = $('#searchSections');
   var grid = $('#searchGrid');
-  if (searchState.page === 1) grid.innerHTML = '<div class="loading" style="grid-column:1/-1"><div class="spin"></div></div>';
+  var more = $('#searchMore');
+  if (searchState.page === 1) {
+    box.innerHTML = '<div class="loading" style="padding:40px 0;text-align:center">' +
+                    '<div class="spin"></div></div>';
+    more.textContent = '';
+  }
 
   api.search(searchState.q, searchState.page, PAGE_SIZE).then(function (d) {
-    var items = d.items || [];
-    if (searchState.page === 1) grid.innerHTML = '';
-    if (!items.length) {
-      if (searchState.page === 1) {
-        grid.innerHTML = '<div class="empty" style="grid-column:1/-1">没有找到「' + esc(searchState.q) + '」</div>';
-      }
-      searchState.pages = 0;
-      $('#searchMore').textContent = '';
+    var groups = d.groups || [];
+
+    if (searchState.page === 1) box.innerHTML = '';
+
+    if (!groups.length) {
+      box.innerHTML = '<div class="empty" style="padding:40px 0;text-align:center;color:#8a8a96">' +
+                      '没有找到「' + esc(searchState.q) + '」</div>';
+      more.textContent = '';
       return;
     }
-    grid.insertAdjacentHTML('beforeend', items.map(cardHTML).join(''));
-    bindCards(grid);
-    var pag = d.pagination || {};
-    searchState.pages = pag.pages || 1;
-    if (searchState.page >= searchState.pages) {
-      $('#searchMore').textContent = '共 ' + (pag.total || items.length) + ' 个结果';
-    } else {
-      $('#searchMore').textContent = '加载更多（' + searchState.page + '/' + searchState.pages + '）';
+
+    /* 单源模式：走原来的平铺网格，不分区 */
+    if (!d.aggregated) {
+      var g0 = groups[0];
+      if (!g0.items.length) {
+        box.innerHTML = '<div class="empty" style="padding:40px 0;text-align:center;color:#8a8a96">' +
+                        '没有找到「' + esc(searchState.q) + '」</div>';
+        more.textContent = '';
+        return;
+      }
+      box.innerHTML = '<div class="grid">' + g0.items.map(cardHTML).join('') + '</div>';
+      bindCards(box);
+      more.textContent = '共 ' + g0.total + ' 个结果';
+      return;
     }
-    searchState.page++;
+
+    /* 聚合模式：按源分区渲染 */
+    var html = '';
+    groups.forEach(function (g) {
+      var count = g.failed ? 0 : g.items.length;
+      html += '<div class="srcsec" data-src="' + g.src + '">' +
+        '<div class="srchead">' +
+          '<i class="srcdot" style="background:' + esc(g.color) + '"></i>' +
+          '<b>' + esc(g.name) + '</b>' +
+          (g.failed
+            ? '<em class="srcfail">' + esc(g.err) + '</em>'
+            : '<span class="srccnt">' + (g.total > count ? count + ' / ' + g.total : count + ' 个') + '</span>') +
+        '</div>';
+
+      if (g.failed) {
+        html += '<div class="srcfailbox">搜索失败，可切换线路后重试</div>';
+      } else if (!g.items.length) {
+        html += '<div class="srcfailbox">该源无匹配结果</div>';
+      } else {
+        html += '<div class="grid">' + g.items.map(cardHTML).join('') + '</div>';
+      }
+      html += '</div>';
+    });
+    box.innerHTML = html;
+    bindCards(box);
+
+    /* 底部提示 */
+    var totalAll = groups.reduce(function (s, g) { return s + (g.failed ? 0 : g.items.length); }, 0);
+    var failCnt = groups.filter(function (g) { return g.failed; }).length;
+    var tip = '共 ' + totalAll + ' 个结果';
+    if (failCnt) tip += '（' + failCnt + ' 个源搜索失败）';
+    more.textContent = tip;
   }).catch(function (e) {
-    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">' + esc(e.message) + '</div>';
-    searchState.pages = 0;
+    box.innerHTML = '<div class="empty" style="padding:40px 0;text-align:center;color:#8a8a96">' +
+                    esc(e.message) + '</div>';
+    more.textContent = '';
   }).then(function () {
     searchState.busy = false;
   });
@@ -1699,6 +1755,11 @@ function openSettings() {
         '<small id="cacheSize">计算中…</small></div>' +
       '<button id="btnClearCache">清理</button>' +
     '</div>' +
+    '<div class="cacherow">' +
+      '<div class="cl"><b>搜索范围</b>' +
+        '<small id="searchModeTip"></small></div>' +
+      '<button id="btnSearchMode"></button>' +
+    '</div>' +
     '<div style="margin-top:16px;font-size:11.5px;color:#6a6a76;line-height:1.7">' +
       '版本 ' + esc(ver) + '<br>' +
       '切换线路后列表会重新加载。若某条线路打不开，换一条再试。' +
@@ -1719,6 +1780,25 @@ function openSettings() {
       var freed = window.HG.clearCache();
       toast('已清理 ' + freed + ' MB');
       refresh();
+    };
+  })();
+
+  /* 搜索范围切换 */
+  (function () {
+    var tip = $('#searchModeTip');
+    var btn = $('#btnSearchMode');
+    if (!tip || !btn) return;
+    function refresh() {
+      var agg = searchMode() === 'aggregate';
+      tip.textContent = agg ? '三个源一起搜，分区显示' : '只搜当前选中的源';
+      btn.textContent = agg ? '聚合' : '单源';
+    }
+    refresh();
+    btn.onclick = function () {
+      var next = searchMode() === 'aggregate' ? 'single' : 'aggregate';
+      localStorage.setItem('hg_search_mode', next);
+      refresh();
+      toast(next === 'aggregate' ? '已切换为聚合搜索' : '已切换为单源搜索');
     };
   })();
 
@@ -1780,7 +1860,12 @@ function switchLine(idx) {
   });
   var secRank = $('#secRank'); if (secRank) secRank.innerHTML = '';
   var searchGrid = $('#searchGrid'); if (searchGrid) searchGrid.innerHTML = '';
+  var searchSecs = $('#searchSections'); if (searchSecs) searchSecs.innerHTML = '';
   var searchMore = $('#searchMore'); if (searchMore) searchMore.textContent = '';
+  /* 切源后把搜索态也重置，避免下次搜索沿用旧的 page 计数 */
+  searchState = { q: '', page: 1, pages: 1, busy: false };
+  var qInput = $('#qInput'); if (qInput) qInput.value = '';
+  var hotChips = $('#hotChips'); if (hotChips) hotChips.style.display = '';
   var chanGrid = $('#chanGrid'); if (chanGrid) chanGrid.innerHTML = '';
   var cateScroll = $('#cateScroll'); if (cateScroll) cateScroll.innerHTML = '';
 

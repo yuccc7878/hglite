@@ -26,11 +26,18 @@
   /* 分类 -> fragment 的 key。实测只认这三个 */
   var FRAG_KEY = { duanju: 'duanju', manju: 'dongman-sm', mogai: 'videos' };
 
+  /* 每个源用自己注册的 base，不依赖全局 BASE
+     （聚合搜索时三个源并发，全局 BASE 会被互相覆盖导致串源） */
+  function myBase() {
+    return (SOURCES.huangdou && SOURCES.huangdou.base) || BASE;
+  }
+
   function fetchHTML(path) {
-    return fetch(BASE + path, {
+    var b = myBase();
+    return fetch(b + path, {
       headers: {
         'Accept': 'text/html,application/xhtml+xml',
-        'Referer': BASE + '/'
+        'Referer': b + '/'
       }
     }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -331,13 +338,14 @@
       var e = String(ep || 1);
       if (!/^[1-9]\d*$/.test(e)) return Promise.reject(new Error('无效的集数：' + ep));
 
-      return fetch(BASE + '/api/videos/' + num + '/episodes/' + e + '/playback', {
+      var b = myBase();
+      return fetch(b + '/api/videos/' + num + '/episodes/' + e + '/playback', {
         method: 'POST',
         headers: {
           'Accept': 'application/json',
           'Content-Type': 'application/json',
-          'Referer': BASE + '/',
-          'Origin': BASE
+          'Referer': b + '/',
+          'Origin': b
         },
         body: '{}'
       }).then(function (r) {
@@ -350,7 +358,7 @@
           var st = d.streams || {};
           var url = st.main || st.hevc || st.preview || '';
           if (!url) throw new Error('该集暂无播放地址');
-          return { url: url, headers: { Referer: BASE + '/' }, raw: d };
+          return { url: url, headers: { Referer: b + '/' }, raw: d };
         });
       });
     },

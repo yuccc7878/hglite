@@ -17,17 +17,34 @@
 (function () {
   'use strict';
 
-  /* 底层请求：BASE 由 sources/index.js 的线路表决定 */
+  /* 底层请求：用黄果自己的 base。
+     黄果有多条线路（A/B/C），以全局 BASE 为准（用户选的那条）；
+     聚合搜索时若 BASE 被别的源覆盖，回落到注册表里的默认 base。 */
+  function myBase() {
+    var conf = SOURCES.huangguo || {};
+    var b = BASE || conf.base;
+    /* BASE 必须属于黄果自己的线路，否则视为被污染 */
+    if (typeof LINES !== 'undefined') {
+      var ok = false;
+      for (var i = 0; i < LINES.length; i++) {
+        if (LINES[i].src === 'huangguo' && LINES[i].base === b) { ok = true; break; }
+      }
+      if (!ok) b = conf.base;
+    }
+    return b;
+  }
+
   function edge(path, method, body) {
+    var b = myBase();
     var opt = {
       method: method || 'GET',
-      headers: { 'Accept': 'application/json', 'Referer': BASE + '/' }
+      headers: { 'Accept': 'application/json', 'Referer': b + '/' }
     };
     if (body !== undefined && body !== null && (method || 'GET') !== 'GET') {
       opt.headers['Content-Type'] = 'application/json';
       opt.body = JSON.stringify(body);
     }
-    return fetch(BASE + path, opt).then(function (r) {
+    return fetch(b + path, opt).then(function (r) {
       return r.text().then(function (t) {
         var j = null;
         try { j = JSON.parse(t); } catch (e) {}
