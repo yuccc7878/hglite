@@ -247,7 +247,17 @@
         var title = h1 ? (h1.textContent || '').trim() : '';
         if (!title) throw new Error('详情解析失败：无标题');
 
-        var img = doc.querySelector('.detail-cover img') || doc.querySelector('img.poster-img');
+        /* 封面：限定在 .detail-top 范围内找，避免拿到推荐位的图 */
+        var topEl = doc.querySelector('.detail-top') || doc;
+        var img = topEl.querySelector('.detail-cover img') || topEl.querySelector('img.poster-img');
+        if (!img) {
+          /* 兜底：用标题匹配 alt */
+          var all = topEl.querySelectorAll('img[alt]');
+          for (var ii = 0; ii < all.length; ii++) {
+            var al = (all[ii].getAttribute('alt') || '');
+            if (al.indexOf(title) >= 0) { img = all[ii]; break; }
+          }
+        }
         var cover = img ? (img.getAttribute('data-src') || img.getAttribute('src') || '') : '';
         if (cover.indexOf('data:image') === 0 || cover.indexOf('/static/web/images/') === 0) cover = '';
 

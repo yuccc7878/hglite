@@ -213,8 +213,17 @@
         var title = h1 ? (h1.textContent || '').trim() : '';
         if (!title) throw new Error('详情解析失败：无标题');
 
-        /* 封面 */
-        var img = doc.querySelector('.detail-cover img') || doc.querySelector('.poster img') || doc.querySelector('img.p-img');
+        /* 封面：91 的详情页结构是 .d-poster > img.p-img，没有 .detail-cover。
+           注意不能直接 querySelector('img.p-img') —— 页面上还有推荐位的 p-img，
+           会取到别的剧的封面（这正是「详情页封面显示成其他剧」的根因）。 */
+        var img = doc.querySelector('.d-poster img') || doc.querySelector('.detail-cover img');
+        if (!img) {
+          /* 兜底：用标题匹配 alt，避免拿到推荐位封面 */
+          var all = doc.querySelectorAll('img.p-img[alt]');
+          for (var ii = 0; ii < all.length; ii++) {
+            if ((all[ii].getAttribute('alt') || '').trim() === title) { img = all[ii]; break; }
+          }
+        }
         var cover = img ? (img.getAttribute('data-src') || img.getAttribute('src') || '') : '';
         if (cover.indexOf('data:image') === 0) cover = '';
 

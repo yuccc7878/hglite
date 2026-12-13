@@ -667,15 +667,36 @@ public class MainActivity extends Activity {
 
     /** 取分片在该集中的序号（0 起）。找不到时按 URL 里的数字兜底。 */
     private int segmentIndexOf(String url) {
+        /* 首选：m3u8 解析时建立的 URL -> 序号表（最可靠） */
         Integer v = segIndexMap.get(url);
         if (v != null) return v;
-        /* 兜底：从文件名里的数字推断，如 xxx_0007.ts */
-        java.util.regex.Matcher m =
-                java.util.regex.Pattern.compile("(\\d{1,6})\\.ts").matcher(url);
-        if (m.find()) {
-            try { return Integer.parseInt(m.group(1)); } catch (Exception ignored) { }
+        /* 次选：忽略 query（auth_key 会变）后按路径匹配 */
+        String path = url.split("\\?")[0];
+        for (java.util.Map.Entry<String, Integer> e : segIndexMap.entrySet()) {
+            if (e.getKey().split("\\?")[0].equals(path)) return e.getValue();
         }
-        return 0;
+        /* 兜底：上游命名是 {32位hash}{序号}.ts（如 a2106...ec80.ts、...ec81.ts），
+           序号紧贴 hash 尾部，没有分隔符。
+           必须先把 32 位 hash 摘掉，剩下的才是序号 ——
+           否则 (\d+)\.ts 会把 hash 尾部的数字（如 "80"）误当序号，
+           多个分片算出同一 index 互相覆盖，表现为反复加载同一片。 */
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        if (name.endsWith(".ts")) {
+            String stem = name.substring(0, name.length() - 3);
+            /* 去掉 32 位 hex hash 前缀 */
+            String idx = stem.replaceFirst("^[0-9a-fA-F]{32}", "");
+            if (!idx.isEmpty() && idx.matches("\\d+")) {
+                try { return Integer.parseInt(idx); } catch (Exception ignored) { }
+            }
+            /* 再兜底：取末尾连续数字 */
+            java.util.regex.Matcher m =
+                    java.util.regex.Pattern.compile("(\\d+)$").matcher(stem);
+            if (m.find()) {
+                try { return Integer.parseInt(m.group(1)); } catch (Exception ignored) { }
+            }
+        }
+        /* 最后兜底：用 URL hash 保证不同分片不撞车 */
+        return Math.abs(url.hashCode() % 1000000);
     }
 
     /**

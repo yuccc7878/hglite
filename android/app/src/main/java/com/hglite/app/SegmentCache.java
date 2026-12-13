@@ -137,7 +137,9 @@ public class SegmentCache {
         if (raw == null) return null;
 
         if (key == null) {
-            if (raw.length <= MAX_ENTRY) { writeAll(f, raw); trimIfNeeded(); }
+            /* key 还没就绪（并发时序）：不要把加密数据当明文落盘，
+               否则下次读到 looksLikeTs 失败会反复重下，表现为「反复加载同一个分片」。
+               直接返回原始字节给 hls.js，由它自己处理。 */
             return raw;
         }
 
