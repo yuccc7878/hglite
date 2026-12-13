@@ -230,6 +230,9 @@ a{color:var(--pri);text-decoration:none}
 .setrow .dot{width:9px;height:9px;border-radius:50%;background:#3a3a46;flex:none}
 .setrow.on .dot{background:var(--pri)}
 .setrow small{color:var(--mut);font-size:11px;display:block;margin-top:2px}
+.setrow.broken{opacity:.42}
+.setrow.broken .dot{background:#8a3a3a}
+.setrow.broken small{color:#a05555}
 
 .toast{position:fixed;left:50%;bottom:calc(var(--sab) + 78px);
   transform:translateX(-50%) translateY(14px);
@@ -403,76 +406,23 @@ a{color:var(--pri);text-decoration:none}
 <div class="toast" id="toast"></div>
 
 <script src="lib/hls.min.js"></script>
+<script src="sources/index.js"></script>
+<script src="sources/huangguo.js"></script>
+<script src="sources/huangdou.js"></script>
+<script src="sources/d91.js"></script>
+<script src="sources/search.js"></script>
 <script>
 /* ================= 配置 ================= */
-var LINES = [
-  { name: '线路 A (com)', base: 'https://huangguoai.com'  },
-  { name: '线路 B (ai)',  base: 'https://huangguoai.ai'   },
-  { name: '线路 C (io)',  base: 'https://huangguoai.io'   }
-];
-/* 上游 2026-11 调整：ai-huanlian / ai-mogai 已下线（HTTP 410 内容已下线），
-   首页 cate_rec 也只剩短剧(cate_id=24) / 漫剧(cate_id=25) 两类 */
-var CHANNELS = [
-  { cate: 'ai-duanju', name: 'AI成人短剧', desc: '高能反转' },
-  { cate: 'ai-manju',  name: 'AI成人漫剧', desc: '国创漫剧' }
-];
-var HOT_WORDS = ['神瞳', '换脸', '母亲', '白洁', '漫剧', 'NTR', '人妻', '催眠', '姐姐', '魔改'];
+/* LINES / CHANNELS / API 已迁到 sources/ 目录，见文件底部 script 引入。
+   这里只保留渲染层直接使用的常量。 */
 var PAGE_SIZE = 24;
-var LINE_IDX = parseInt(localStorage.getItem('hg_line') || '0', 10);
-if (!(LINE_IDX >= 0 && LINE_IDX < LINES.length)) LINE_IDX = 0;
-var BASE = LINES[LINE_IDX].base;
+var HOT_WORDS = (SOURCES[currentSource] || SOURCES.huangguo).hotWords;
+var CHANNELS = (SOURCES[currentSource] || SOURCES.huangguo).channels;
+var BASE = lineBase(LINE_IDX);
 
 /* ================= API ================= */
-function b64(str) {
-  var bytes = new TextEncoder().encode(str);
-  var bin = '';
-  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
-}
-
-/* 上游已停用 /api/edge/request 信封（返回 503「接口已停用」），改为直连 REST */
-function edge(path, method, body) {
-  var opt = {
-    method: method || 'GET',
-    headers: { 'Accept': 'application/json', 'Referer': BASE + '/' }
-  };
-  if (body !== undefined && body !== null && (method || 'GET') !== 'GET') {
-    opt.headers['Content-Type'] = 'application/json';
-    opt.body = JSON.stringify(body);
-  }
-  return fetch(BASE + path, opt).then(function (r) {
-    return r.text().then(function (t) {
-      var j = null;
-      try { j = JSON.parse(t); } catch (e) {}
-      if (!j) throw new Error('HTTP ' + r.status + ' 响应非 JSON');
-      if (j.status !== 1) throw new Error(j.msg || ('接口异常 ' + r.status));
-      return j.data;
-    });
-  });
-}
-
-/* 上游返回统一是 {items, pagination, ...}，调用方都按 d.items / d.pagination 取值，
-   所以这里原样透传 data，不做任何裁剪 */
-var api = {
-  feed:     function (p, s) { return edge('/api/videos?page=' + p + '&size=' + s); },
-  home:     function () { return edge('/api/home'); },
-  category: function (c, p, s) {
-    return edge('/api/videos/category/' + encodeURIComponent(c) + '?page=' + p + '&size=' + s);
-  },
-  rank:     function (k) { return edge('/api/ranks/' + k); },
-  search:   function (q, p, s) {
-    return edge('/api/search?q=' + encodeURIComponent(q) + '&page=' + p + '&size=' + s);
-  },
-  video:    function (id) { return edge('/api/videos/' + id); },
-  play:     function (id, ep) {
-    return edge('/api/videos/' + id + '/episodes/' + ep + '/playback', 'POST', {}).then(function (d) {
-      var st = (d && d.streams) || {};
-      var url = st.main || st.hevc || st.preview || '';
-      if (!url) throw new Error('该集暂无播放地址');
-      return { url: url, cdn: d.cdn || null, raw: d };
-    });
-  }
-};
+/* edge / api 已迁到 sources/ 目录。
+   渲染层仍然调 api.xxx，内部转发到当前源的 adapter。 */
 
 /* ================= 封面解密 ================= */
 /* 上游封面不是明文 JPEG，而是 AES-128-CBC 加密后的密文；
@@ -511,8 +461,9 @@ function looksLikeImage(u8) {
 }
 /* 解密单个封面，返回 objectURL */
 /* /api/home 返回的 cover 是相对路径（如 /upload_01/xiao/...png），
-   且不带 auth_key。实测 pic.drleao.cn 直连不需要签名，补全前缀即可。 */
-var COVER_HOSTS = ['https://pic.qnlycc.cn', 'https://pic.drleao.cn'];
+   且不带 auth_key。补全图床前缀即可，多 host 依次降级。
+   图床域名随源变化，由 sources/index.js 的 coverHosts 决定。 */
+var COVER_HOSTS = (SOURCES[currentSource].coverHosts || ['https://pic.qnlycc.cn']).slice();
 var COVER_HOST = COVER_HOSTS[0];
 function learnCoverHost(url) {
   if (!url) return;
@@ -1472,6 +1423,8 @@ function fallbackCopy(txt) {
 }
 
 /* ================= 收藏 ================= */
+/* 收藏按「源:作品id」唯一，避免三源同 id 串号。
+   记录里存 src 字段，渲染和跳转都带上源。 */
 var FAV_KEY = 'hg_favs';
 function favLoad() {
   try {
@@ -1483,25 +1436,30 @@ function favLoad() {
 function favSave(arr) {
   try { localStorage.setItem(FAV_KEY, JSON.stringify(arr)); } catch (e) {}
 }
-function favHas(id) {
-  id = String(id);
+function favKey(id, src) {
+  return (src || currentSource) + ':' + String(id);
+}
+function favHas(id, src) {
+  var k = favKey(id, src);
   var arr = favLoad();
-  for (var i = 0; i < arr.length; i++) if (String(arr[i].id) === id) return true;
+  for (var i = 0; i < arr.length; i++) if (favKey(arr[i].id, arr[i].src) === k) return true;
   return false;
 }
 function favToggle(v) {
   if (!v) return false;
-  var id = String(v.id);
+  var src = v._src || currentSource;
+  var k = favKey(v.id, src);
   var arr = favLoad();
   var idx = -1;
-  for (var i = 0; i < arr.length; i++) if (String(arr[i].id) === id) { idx = i; break; }
+  for (var i = 0; i < arr.length; i++) if (favKey(arr[i].id, arr[i].src) === k) { idx = i; break; }
   var added;
   if (idx >= 0) {
     arr.splice(idx, 1);
     added = false;
   } else {
     arr.unshift({
-      id: v.id,
+      id: String(v.id),
+      src: src,
       title: v.title || '',
       cover: v.cover || '',
       episode_count: v.episode_count || (v.episodes ? v.episodes.length : 0),
@@ -1518,7 +1476,7 @@ function favToggle(v) {
 function syncFavBtn() {
   var btn = $('#btnFav');
   if (!btn || !curDetail) return;
-  var on = favHas(curDetail.id);
+  var on = favHas(curDetail.id, curDetail._src);
   btn.classList.toggle('favon', on);
   btn.style.color = on ? 'var(--pri)' : '';
   btn.querySelector('svg').setAttribute('fill', on ? 'currentColor' : 'none');
@@ -1716,9 +1674,10 @@ function closeSheet() {
 function openSettings() {
   openSheet('设置');
   var body = $('#sheetBody');
-  var ver = (window.APP_VERSION || '1.0.0');
+  var ver = (window.APP_VERSION || (window.HG && window.HG.appVersion && window.HG.appVersion()) || '1.0.0');
   body.innerHTML = LINES.map(function (l, i) {
-    return '<div class="setrow' + (i === LINE_IDX ? ' on' : '') + '" data-i="' + i + '">' +
+    var cls = 'setrow' + (i === LINE_IDX ? ' on' : '') + (l.broken ? ' broken' : '');
+    return '<div class="' + cls + '" data-i="' + i + '">' +
       '<span>' + esc(l.name) + '<small>' + esc(l.base) + '</small></span>' +
       '<em class="dot"></em></div>';
   }).join('') +
@@ -1754,22 +1713,69 @@ function openSettings() {
   for (var i = 0; i < rows.length; i++) {
     rows[i].onclick = function () {
       var idx = parseInt(this.getAttribute('data-i'), 10);
-      LINE_IDX = idx;
-      BASE = LINES[idx].base;
-      localStorage.setItem('hg_line', String(idx));
-      closeSheet();
-      toast('已切换到 ' + LINES[idx].name);
-      // 重置缓存状态
-      $('#secFeed').removeAttribute('data-loaded');
-      $('#secRank').innerHTML = '';
-      $('#cateScroll').removeAttribute('data-loaded');
-      $('#hotChips').removeAttribute('data-done');
-      $('#searchGrid').innerHTML = '';
-      $('#searchMore').textContent = '';
-      if ($('#pgHome').classList.contains('on')) loadHome();
-      else if ($('#pgCate').classList.contains('on')) loadCate();
+      switchLine(idx);
     };
   }
+}
+
+/* ================= 线路 / 源 切换 =================
+ * 两个维度要分清：
+ *   - 切线路（同源不同域名）：只改 BASE，不重置业务数据
+ *   - 切源（不同站点）：必须重置所有页缓存
+ */
+function switchLine(idx) {
+  var line = LINES[idx];
+  if (!line) return;
+  if (line.broken) {
+    toast(line.name + ' 当前接口不可用，请换其他线路');
+    return;
+  }
+
+  var srcChanged = (line.src !== currentSource);
+
+  LINE_IDX = idx;
+  BASE = line.base;
+  currentSource = line.src;
+  localStorage.setItem('hg_line', String(idx));
+  localStorage.setItem('hg_src', line.src);
+
+  /* 源变了：CHANNELS / HOT_WORDS / 封面图床 全部跟着换 */
+  if (srcChanged) {
+    var conf = srcConf();
+    CHANNELS = conf.channels;
+    HOT_WORDS = conf.hotWords;
+    if (conf.coverHosts && conf.coverHosts.length) {
+      COVER_HOSTS = conf.coverHosts.slice();
+      COVER_HOST = COVER_HOSTS[0];
+    }
+    /* 封面解缓存，避免旧源的密文/明文混用 */
+    _coverCache = {};
+    _coverTasks = {};
+    _coverMem = {};
+  }
+
+  closeSheet();
+  toast('已切换到 ' + line.name + (line.broken ? '（不可用）' : ''));
+
+  /* 重置所有页面的加载标记 */
+  var marks = [['#secFeed', 'data-loaded'], ['#secRank', 'data-loaded'],
+               ['#cateScroll', 'data-loaded'], ['#hotChips', 'data-done'],
+               ['#homeScroll', 'data-loaded']];
+  marks.forEach(function (m) {
+    var el = $(m[0]);
+    if (el) el.removeAttribute(m[1]);
+  });
+  var secRank = $('#secRank'); if (secRank) secRank.innerHTML = '';
+  var searchGrid = $('#searchGrid'); if (searchGrid) searchGrid.innerHTML = '';
+  var searchMore = $('#searchMore'); if (searchMore) searchMore.textContent = '';
+  var chanGrid = $('#chanGrid'); if (chanGrid) chanGrid.innerHTML = '';
+  var cateScroll = $('#cateScroll'); if (cateScroll) cateScroll.innerHTML = '';
+
+  /* 当前在哪个 tab 就重载哪个 */
+  if ($('#pgHome').classList.contains('on')) loadHome();
+  else if ($('#pgCate').classList.contains('on')) loadCate();
+  else if ($('#pgSearch').classList.contains('on')) renderHotChips();
+  else if ($('#pgFav').classList.contains('on')) renderFav();
 }
 
 /* ================= 事件绑定 ================= */
@@ -2009,6 +2015,19 @@ window.addEventListener('popstate', function () {
 history.pushState(null, '', '');
 
 /* 启动 */
+restoreSourceState();
+/* 按恢复后的源同步一次全局配置（CHANNELS / HOT_WORDS / 封面图床） */
+(function () {
+  var conf = srcConf();
+  if (conf) {
+    CHANNELS = conf.channels || CHANNELS;
+    HOT_WORDS = conf.hotWords || HOT_WORDS;
+    if (conf.coverHosts && conf.coverHosts.length) {
+      COVER_HOSTS = conf.coverHosts.slice();
+      COVER_HOST = COVER_HOSTS[0];
+    }
+  }
+})();
 go('home');
 </script>
 </body>

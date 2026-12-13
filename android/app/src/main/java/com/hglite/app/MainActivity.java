@@ -256,6 +256,18 @@ public class MainActivity extends Activity {
 
     /** 供 H5 保存 base64 图片到相册/下载目录 */
     public class Bridge {
+        /** 供 H5 读取真实版本号，避免设置页回落到硬编码的 1.0.0 */
+        @JavascriptInterface
+        public String appVersion() {
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager()
+                        .getPackageInfo(getPackageName(), 0);
+                return pi.versionName + " (" + pi.getLongVersionCode() + ")";
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
         @JavascriptInterface
         public void saveImage(String base64Data, String fileName) {
             try {

@@ -1,0 +1,206 @@
+/* ===================================================================
+ * 源注册表 —— 多源统一入口
+ *
+ * 设计原则：
+ *   1. 渲染层（cardHTML / openDetail / playEp）不感知源的存在，
+ *      全部读取 adapter 输出的「归一化」结构。
+ *   2. 每条线路 = { name, base, src, broken? }
+ *      - src 相同视为同源不同线路，切线路不重置业务状态
+ *      - src 不同必须重置（不同源数据不通用）
+ *   3. 新增源 = 写一个 adapter 文件 + 在这里注册一行。
+ * =================================================================== */
+
+var SOURCES = {
+  huangguo: {
+    key: 'huangguo',
+    name: '黄果',
+    color: '#FF9A3C',
+    base: 'https://huangguoai.io',
+    /* 封面图床，按尝试顺序排列，首个失败自动降级 */
+    coverHosts: ['https://pic.hfdqcn.cn', 'https://pic.qnlycc.cn', 'https://pic.drleao.cn'],
+    /* 分类：cate 为接口参数，name 为展示名 */
+    channels: [
+      { cate: 'ai-duanju', name: 'AI成人短剧', desc: '高能反转' },
+      { cate: 'ai-manju', name: 'AI成人漫剧', desc: '国创漫剧' }
+    ],
+    sorts: [
+      { key: 'hot', name: '热门' },
+      { key: 'new', name: '最新' }
+    ],
+    hotWords: ['神瞳', '换脸', '母亲', '白洁', '漫剧', 'NTR', '人妻', '催眠', '姐姐', '魔改'],
+    /* 列表通道：json | html */
+    listType: 'json',
+    /* 作品 id 规则 */
+    idPattern: /^[1-9]\d*$/,
+    adapter: null   /* 由 sources/huangguo.js 填充 */
+  },
+
+  /* ---------- 黄豆 ---------- */
+  huangdou: {
+    key: 'huangdou',
+    name: '黄豆',
+    color: '#FFC857',
+    base: 'https://aihuangdou.com',
+    coverHosts: ['https://pic.hfdqcn.cn', 'https://pic.qnlycc.cn', 'https://pic.drleao.cn'],
+    /* 分类 key 必须是接口认的：duanju / dongman-sm / videos */
+    channels: [
+      { cate: 'duanju', name: 'AI短剧', desc: '高能反转' },
+      { cate: 'manju',  name: 'AI漫剧', desc: '国创漫剧' },
+      { cate: 'mogai',  name: 'AI魔改', desc: '魔改脑洞' }
+    ],
+    sorts: [
+      { key: 'hot', name: '热门' },
+      { key: 'new', name: '最新' },
+      { key: 'score', name: '高分' },
+      { key: 'collect', name: '收藏' }
+    ],
+    hotWords: ['总裁', '岳母', '母亲', '人妻', 'NTR', '催眠', '姐姐', '漫剧', '魔改', '重生'],
+    listType: 'html',
+    idPattern: /^[1-9]\d*$/,
+    adapter: null   /* 由 sources/huangdou.js 填充 */
+  },
+
+  d91: {
+    key: 'd91',
+    name: '91短剧',
+    color: '#E6C87A',
+    base: 'https://91crdjai.com',
+    coverHosts: ['https://pic.hfdqcn.cn', 'https://new2.hfdqcn.cn', 'https://new.hfdqcn.cn', 'https://image.hfdqcn.cn'],
+    channels: [
+      { cate: 'duanju',    name: '成人短剧', desc: 'AI 与真人' },
+      { cate: 'manju',     name: '成人漫剧', desc: '国创漫剧' },
+      { cate: 'zhenrenju', name: '真人剧',   desc: '实拍短剧' },
+      { cate: 'shipin',    name: '成人视频', desc: '长视频' }
+    ],
+    sorts: [
+      { key: 'hot', name: '热门' },
+      { key: 'new', name: '最新' }
+    ],
+    hotWords: ['神瞳', '换脸', '母亲', '白洁', '漫剧', 'NTR', '人妻', '催眠', '姐姐', '魔改'],
+    listType: 'html',
+    /* 91 的 id 是复合的：duanju/10813 */
+    idPattern: /^(?:duanju|manju|zhenrenju|shipin)\/[1-9]\d*$/,
+    adapter: null   /* 由 sources/d91.js 填充 */
+  }
+};
+
+/* 线路表：一个源可以有多条线路（备用域名） */
+var LINES = [
+  { name: '黄果 A (com)', base: 'https://huangguoai.com', src: 'huangguo' },
+  { name: '黄果 B (ai)',  base: 'https://huangguoai.ai',  src: 'huangguo', broken: true },
+  { name: '黄果 C (io)',  base: 'https://huangguoai.io',  src: 'huangguo' },
+  { name: '黄豆',          base: 'https://aihuangdou.com', src: 'huangdou' },
+  { name: '91短剧',        base: 'https://91crdjai.com',   src: 'd91' }
+];
+
+/* 当前状态 */
+var currentSource = 'huangguo';
+var LINE_IDX = 0;
+
+/* ---------- 工具 ---------- */
+
+function srcConf(key) {
+  return SOURCES[key || currentSource];
+}
+
+function lineSrc(idx) {
+  return LINES[idx] ? LINES[idx].src : 'huangguo';
+}
+
+function lineBase(idx) {
+  return LINES[idx] ? LINES[idx].base : SOURCES.huangguo.base;
+}
+
+/* 取当前源的 adapter */
+function curAdapter() {
+  var s = srcConf();
+  if (!s || !s.adapter) throw new Error('源未就绪：' + currentSource);
+  return s.adapter;
+}
+
+/* 从 localStorage 恢复状态；非法值一律回落默认 */
+function restoreSourceState() {
+  var li = parseInt(localStorage.getItem('hg_line') || '0', 10);
+  if (!(li >= 0 && li < LINES.length)) li = 0;
+  /* 落在 broken 线路上则回落到第一条可用线路 */
+  if (LINES[li].broken) {
+    for (var i = 0; i < LINES.length; i++) {
+      if (!LINES[i].broken && LINES[i].src === LINES[li].src) { li = i; break; }
+    }
+    if (LINES[li].broken) li = 0;
+  }
+  LINE_IDX = li;
+  currentSource = LINES[li].src;
+  return li;
+}
+
+/* 存储 key 加源前缀，避免三源作品 id 重号冲突 */
+function skey(id) {
+  return currentSource + ':' + id;
+}
+
+/* ---------- 归一化 ---------- */
+
+/* 渲染层的 updateMore() 读 d.pagination.pages / .total / .page，
+   所以适配器返回里统一补一份 pagination，保持向后兼容。 */
+function normPager(page, totalPages, total) {
+  return {
+    page: page || 1,
+    pages: totalPages || 1,
+    total: total || null
+  };
+}
+
+/* 统一 Item：卡片渲染只认这些字段 */
+function normItem(raw, src) {
+  if (!raw) return null;
+  return {
+    id: String(raw.id),
+    title: raw.title || '',
+    cover: raw.cover || '',
+    score: typeof raw.score === 'number' ? raw.score : (parseFloat(raw.score) || null),
+    hot: Number(raw.hot) || 0,
+    episode_count: Number(raw.episode_count) || 0,
+    is_finished: !!raw.is_finished,
+    tags: raw.tags || [],
+    _src: src || currentSource
+  };
+}
+
+/* 统一 Detail */
+function normDetail(raw, src) {
+  if (!raw) return null;
+  var eps = (raw.episodes || []).map(function (e, i) {
+    /* 兼容 {ep_num} / {n} / 纯数字 */
+    var n = (e && (e.ep_num != null ? e.ep_num : e.n)) != null ? (e.ep_num != null ? e.ep_num : e.n) : (i + 1);
+    return { ep_num: Number(n) };
+  });
+  var counts = raw.counts || {
+    hot: raw.hot, like: raw.like_count, collect: raw.collect_count
+  };
+  return {
+    id: String(raw.id),
+    title: raw.title || '',
+    cover: raw.cover || '',
+    description: raw.description || '',
+    score: typeof raw.score === 'number' ? raw.score : (parseFloat(raw.score) || null),
+    is_finished: !!raw.is_finished,
+    episode_count: Number(raw.episode_count) || eps.length,
+    episodes: eps,
+    tags: raw.tags || [],
+    counts: counts,
+    _src: src || currentSource
+  };
+}
+
+/* ---------- 统一 API（渲染层调这里，不直接碰 adapter） ---------- */
+
+var api = {
+  feed: function (p, s) { return curAdapter().list({ page: p, size: s }); },
+  home: function () { return curAdapter().home(); },
+  category: function (c, p, s) { return curAdapter().list({ channel: c, page: p, size: s }); },
+  rank: function (k) { return curAdapter().rank(k); },
+  search: function (q, p, s) { return searchAll(q, p, s); },
+  video: function (id) { return curAdapter().detail(id); },
+  play: function (id, ep) { return curAdapter().playback(id, ep); }
+};
