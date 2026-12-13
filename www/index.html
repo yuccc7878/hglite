@@ -694,6 +694,7 @@ function syncTabHighlight(id) {
 /* ================= 卡片 ================= */
 function cardHTML(v) {
   var vid = v.id != null ? v.id : v.video_id;
+  var src = v._src || '';
   var cover = v.cover ? esc(v.cover) : '';
   var ep = v.episode_count ? '<span class="ep">' + v.episode_count + '集</span>' : '';
   var du = (!v.episode_count && v.duration) ? '<span class="du">' + fmtDur(v.duration) + '</span>' : '';
@@ -701,7 +702,8 @@ function cardHTML(v) {
     ? '<img data-cover="' + cover + '" alt="" referrerpolicy="no-referrer">'
     : '';
   var hot = v.hot ? '<div class="hot">' + fmtHot(v.hot) + '热度</div>' : '';
-  return '<div class="card" data-id="' + vid + '">' +
+  return '<div class="card" data-id="' + vid + '"' +
+    (src ? ' data-src="' + src + '"' : '') + '>' +
     '<div class="ph"><div class="sk"></div>' + img + ep + du + '</div>' +
     '<div class="ti">' + esc(v.title) + '</div>' + hot + '</div>';
 }
@@ -710,7 +712,9 @@ function bindCards(root) {
   hydrateCovers(root);
   var cards = root.querySelectorAll('.card[data-id]');
   for (var i = 0; i < cards.length; i++) {
-    cards[i].onclick = function () { openDetail(this.getAttribute('data-id')); };
+    cards[i].onclick = function () {
+      openDetail(this.getAttribute('data-id'), this.getAttribute('data-src') || null);
+    };
   }
 }
 
@@ -1076,14 +1080,17 @@ function proxyImg(u) {
   return u || '';
 }
 
-function openDetail(id) {
+function openDetail(id, src) {
   push('pgDetail');
   curVideoId = id;
+  /* 记住这个作品属于哪个源：聚合搜索里点其他源的结果时，
+     后续详情/播放都要用那个源的 adapter，不能用当前源。 */
+  detailSource = src || currentSource;
   $('#detailTitle').textContent = '详情';
   var sc = $('#detailScroll');
   sc.innerHTML = loadingHTML();
 
-  api.video(id).then(function (v) {
+  api.video(id, detailSource).then(function (v) {
     curDetail = v;
     $('#detailTitle').textContent = v.title || '详情';
     var eps = v.episodes || [];
@@ -1560,7 +1567,14 @@ function renderFav() {
       '还没有收藏<br><span style="font-size:12px">在详情页点右上角 ☆ 就能收进来</span></div>';
     return;
   }
-  grid.innerHTML = arr.map(function (v) { return cardHTML(v); }).join('');
+  /* 收藏记录里存的是 src 字段，cardHTML 读的是 _src，这里做一次映射，
+   保证从收藏页点开时也能按正确源路由。 */
+  grid.innerHTML = arr.map(function (v) {
+    var item = {};
+    for (var k in v) if (Object.prototype.hasOwnProperty.call(v, k)) item[k] = v[k];
+    item._src = v.src || currentSource;
+    return cardHTML(item);
+  }).join('');
   bindCards(grid);
 }
 
@@ -1864,6 +1878,9 @@ function switchLine(idx) {
   var searchMore = $('#searchMore'); if (searchMore) searchMore.textContent = '';
   /* 切源后把搜索态也重置，避免下次搜索沿用旧的 page 计数 */
   searchState = { q: '', page: 1, pages: 1, busy: false };
+  /* 详情归属源也要清，避免残留上一个源导致拼错路径 */
+  detailSource = null;
+  curDetail = null;
   var qInput = $('#qInput'); if (qInput) qInput.value = '';
   var hotChips = $('#hotChips'); if (hotChips) hotChips.style.display = '';
   var chanGrid = $('#chanGrid'); if (chanGrid) chanGrid.innerHTML = '';

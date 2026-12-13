@@ -193,7 +193,16 @@ function normDetail(raw, src) {
   };
 }
 
-/* ---------- 统一 API（渲染层调这里，不直接碰 adapter） ---------- */
+/* ===================================================================
+ * 统一 API（渲染层调这里，不直接碰 adapter）
+ *
+ * 详情/播放必须按「作品所属的源」路由，不能一律用当前源：
+ * 聚合搜索结果里混着三个源的作品，在黄豆源下点 91 的结果，
+ * 若仍用当前源 adapter 就会拼出 /drama/duanju/12182/ 这种错路径返回 404。
+ * =================================================================== */
+
+/* 当前正在看的作品属于哪个源（由 openDetail 写入） */
+var detailSource = null;
 
 var api = {
   feed: function (p, s) { return curAdapter().list({ page: p, size: s }); },
@@ -201,6 +210,16 @@ var api = {
   category: function (c, p, s) { return curAdapter().list({ channel: c, page: p, size: s }); },
   rank: function (k) { return curAdapter().rank(k); },
   search: function (q, p, s) { return searchAll(q, p, s); },
-  video: function (id) { return curAdapter().detail(id); },
-  play: function (id, ep) { return curAdapter().playback(id, ep); }
+
+  /* id 可带源前缀，或显式传 src */
+  video: function (id, src) {
+    var s = src || detailSource || currentSource;
+    var ad = (SOURCES[s] && SOURCES[s].adapter) || curAdapter();
+    return ad.detail(id);
+  },
+  play: function (id, ep, src) {
+    var s = src || detailSource || currentSource;
+    var ad = (SOURCES[s] && SOURCES[s].adapter) || curAdapter();
+    return ad.playback(id, ep);
+  }
 };
