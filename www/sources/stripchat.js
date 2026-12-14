@@ -200,32 +200,52 @@
       });
     },
 
-    /* 播放：优先用 cam 接口里的 hlsPlaylist；
-       拿不到就按 id 拼主清单（实测该格式稳定可用）。 */
+    /* 播放：必须用 _auto.m3u8 + pkey（原站公开协议参数）。
+     ★ 血泪教训：不带 pkey 时 master 只返回单码率 240p，
+       而子清单内容是一段 12 秒贴片广告（#EXT-X-MOUFLON-ADVERT +
+       PLAYLIST-TYPE:VOD + ENDLIST），播完就黑，看着就是「点不开」。
+       带 pkey 才是真流：master 给出 source/480p/240p 三档，
+       子清单有 #EXT-X-MEDIA-SEQUENCE 在滚动。
+       HentaiPark 的 stripchat_asia.js 也是这个写法。 */
     playback: function (id, ep) {
       var sid = String(id || '');
       if (!/^\d{6,12}$/.test(sid)) {
         return Promise.reject(new Error('直播间不存在'));
       }
       var b = myBase();
+      var PKEY = 'B0p93vi8Uj6AYyZb';
+      var HOSTS = ['edge-hls.doppiocdn.media', 'edge-hls.doppiocdn.org', 'edge-hls.doppiocdn.net'];
 
-      function fallbackUrl() {
-        return 'https://edge-hls.doppiocdn.media/hls/' + sid +
-               '/master/' + sid + '_240p.m3u8';
+      function liveUrl(host) {
+        return 'https://' + host + '/hls/' + sid +
+               '/master/' + sid + '_auto.m3u8?pkey=' + PKEY;
       }
 
+      /* 先用 cam 里的 host（原站列表给的播放主机优先），再试备用域 */
       return apiGet('/api/front/v2/models/' + sid + '/cam').then(function (d) {
         var user = ((d && d.user) || {}).user || {};
         if (user.isLive !== true) throw new Error('主播当前未开播');
 
+        var host = '';
         var cam = (d && d.cam) || {};
-        var url = cam.hlsPlaylist || user.hlsPlaylist || '';
-        if (!url) url = fallbackUrl();
+        try {
+          var hint = String(cam.hlsPlaylist || user.hlsPlaylist || '');
+          if (hint) host = new URL(hint).hostname;
+        } catch (e2) {}
+        var list = host ? [host].concat(HOSTS.filter(function (h) { return h !== host; })) : HOSTS;
 
-        return { url: url, headers: { 'Referer': b + '/' } };
+        return {
+          url: liveUrl(list[0]),
+          /* 备用域：主域名挂了或返回广告时可切 */
+          fallbackHosts: list.slice(1).map(function (h) { return liveUrl(h); }),
+          headers: { 'Referer': b + '/' }
+        };
       }).catch(function () {
-        /* cam 接口失败也尽量给个可播地址 */
-        return { url: fallbackUrl(), headers: { 'Referer': b + '/' } };
+        return {
+          url: liveUrl(HOSTS[0]),
+          fallbackHosts: HOSTS.slice(1).map(function (h) { return liveUrl(h); }),
+          headers: { 'Referer': b + '/' }
+        };
       });
     },
 
