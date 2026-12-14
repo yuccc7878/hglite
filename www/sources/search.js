@@ -11,13 +11,16 @@
  *   3. 每条结果仍带 _src，防止点击时串源
  * =================================================================== */
 
-/* 去重后的可用源列表（同一源多条线路只搜一次） */
+/* 去重后的可用源列表（同一源多条线路只搜一次）
+ * 排除 noSearch 的源：直播类没有关键词搜索接口，
+ * 硬塞进聚合搜索只会多发请求且结果基本为空。 */
 function activeSources() {
   var seen = {}, out = [];
   for (var i = 0; i < LINES.length; i++) {
     var s = LINES[i].src;
     if (LINES[i].broken || seen[s]) continue;
     if (!SOURCES[s] || !SOURCES[s].adapter) continue;
+    if (SOURCES[s].noSearch === true) continue;   /* 直播等不参与聚合搜索 */
     seen[s] = 1;
     out.push(s);
   }

@@ -81,6 +81,23 @@ var SOURCES = {
     /* 91 的 id 是复合的：duanju/10813 */
     idPattern: /^(?:duanju|manju|zhenrenju|shipin)\/[1-9]\d*$/,
     adapter: null   /* 由 sources/d91.js 填充 */
+  },
+
+  /* 直播源：sources/live.js 里注册（合并 Stripchat + SOOP，6 个板块）。
+     这里占位只为了让它出现在 SOURCES 键里，live.js 会整体覆盖。 */
+  live: {
+    key: 'live',
+    name: '直播',
+    color: '#FF6B9D',
+    base: 'https://zh.stripchat.com',
+    coverHosts: ['https://static-proxy.strpst.com', 'https://liveimg.sooplive.com'],
+    channels: [],
+    sorts: [{ key: 'hot', name: '人气' }],
+    hotWords: [],
+    listType: 'json',
+    idPattern: /^(?:\d{6,12}|[A-Za-z0-9_]{1,64}\/[1-9]\d{0,11})$/,
+    noSearch: true,
+    adapter: null
   }
 };
 
@@ -90,7 +107,8 @@ var LINES = [
   { name: '黄果 B (ai)',  base: 'https://huangguoai.ai',  src: 'huangguo', broken: true },
   { name: '黄果 C (io)',  base: 'https://huangguoai.io',  src: 'huangguo' },
   { name: '黄豆',          base: 'https://aihuangdou.com', src: 'huangdou' },
-  { name: '91短剧',        base: 'https://91crdjai.com',   src: 'd91' }
+  { name: '91短剧',        base: 'https://91crdjai.com',   src: 'd91' },
+  { name: '直播',          base: 'https://zh.stripchat.com', src: 'live' }
 ];
 
 /* 当前状态 */

@@ -421,6 +421,9 @@ a{color:var(--pri);text-decoration:none}
 <script src="sources/huangguo.js"></script>
 <script src="sources/huangdou.js"></script>
 <script src="sources/d91.js"></script>
+<script src="sources/stripchat.js"></script>
+<script src="sources/soop.js"></script>
+<script src="sources/live.js"></script>
 <script src="sources/search.js"></script>
 <script>
 /* ================= 配置 ================= */
@@ -467,7 +470,11 @@ function looksLikeImage(u8) {
   if (u8.length < 4) return false;
   if (u8[0] === 0xFF && u8[1] === 0xD8) return true;                 /* JPEG */
   if (u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E) return true; /* PNG */
-  if (u8[0] === 0x52 && u8[1] === 0x49 && u8[9] === 0x57) return true; /* WEBP */
+  /* WEBP = "RIFF" + 4字节长度 + "WEBP"，W 在 offset 8、E 在 9、B 在 10。
+     原来写成 u8[9] === 0x57(W) 是错的（0x57 是 W，[9] 实际是 E），
+     Stripchat 的封面全是 WEBP，会被误判为非图片而走解密流程导致不显示。 */
+  if (u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46 &&
+      u8[8] === 0x57 && u8[9] === 0x45 && u8[10] === 0x42 && u8[11] === 0x50) return true;
   return false;
 }
 /* 解密单个封面，返回 objectURL */
