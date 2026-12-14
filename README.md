@@ -1,59 +1,33 @@
-# HG Lite · 黄果短剧极简客户端
+# HG Lite
 
-纯 HTML 单文件实现的安卓 WebView 客户端。搜索、四个分类、在线播放、全集直链下载、封面保存。
+安卓短剧 / 直播客户端。纯 HTML 单文件前端 + 安卓 WebView 壳，直连上游接口，无后端。
 
-## 特性
+## 支持的内容
 
-- **零框架**：一个 `www/index.html` 搞定全部界面与逻辑
-- **零后端**：直连上游 API，上游自带 `Access-Control-Allow-Origin: *`
-- **在线播放**：原生 `<video>` + hls.js，支持 HLS/AES-128
-- **全集直链**：一键取整部剧所有集的 m3u8 / mp4 直链，可分享可外播
-- **封面下载**：长按或按钮保存封面到相册
-- **自动打包**：GitHub Actions 出 APK，App 内检查更新
-
-## 目录结构
-
-```
-.
-├─ www/
-│  └─ index.html            单文件应用（HTML + CSS + JS）
-├─ android/                 最小 Android 工程（WebView 壳）
-│  ├─ app/build.gradle
-│  ├─ app/src/main/AndroidManifest.xml
-│  ├─ app/src/main/java/com/hglite/app/MainActivity.java
-│  └─ settings.gradle
-├─ .github/workflows/
-│  └─ build.yml             推送即编译 APK
-└─ pkg.json                 package.json（版本号）
-```
-
-## 线路说明
-
-| 域名 | 状态 |
+| 类别 | 内容 |
 |---|---|
-| `huangguoai.io` | ✅ 默认可用 |
-| `huangguoai.com` | ❌ DNS 污染 + SNI 阻断 |
-| `huangguoai.ai` | ❌ 站点存活但 API 已移除（404） |
+| 黄果短剧 | AI 成人短剧、成人漫剧 |
+| 黄豆短剧 | AI 短剧、漫剧、魔改 |
+| 91短剧 | 成人短剧、成人漫剧、真人剧、成人视频 |
+| 直播 | Stripchat 亚洲（中文 / 日文 / 韩文）、SOOP（性感 / 热舞 / 比基尼） |
 
-App 内「设置」可切换线路。
+功能：三源聚合搜索（可按源分区或单源）、线路切换、在线播放（HLS）、全集地址、封面保存。
 
 ## 使用
 
 1. Fork 本仓库
 2. 进 Actions 页签，启用 workflow
 3. push 任意改动触发构建，或手动 `Run workflow`
-4. 在 Release 或 Artifacts 下载 `app-debug.apk`
+4. 在 Artifacts 下载 `HGLite-release.apk`
 5. 手机安装（需允许未知来源）
 
-## 本地构建
+## 构建
 
-```bash
-# 需要 JDK 17 + Android SDK
-cd android
-./gradlew assembleDebug
-# 产物：android/app/build/outputs/apk/debug/app-debug.apk
-```
+推送即由 GitHub Actions 自动出包，Android 工程在 `android/`，前端在 `www/`。
 
-## 免责
+## 免责声明
 
-仅供个人学习与技术研究。所有内容来自第三方站点，版权归原作者与上游站点所有。请勿用于商业用途、批量下载或二次分发。
+- 本项目仅提供接口适配与播放能力，**不托管、不存储、不提供任何内容**。
+- 全部内容来自第三方站点，版权归原站点与原作者所有。
+- 仅供个人学习与技术研究使用，请勿用于商业用途、批量抓取或二次分发。
+- 使用者需自行确认所在地区的法律法规，并承担使用风险。

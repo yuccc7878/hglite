@@ -1,6 +1,6 @@
 {
   "name": "hglite",
-  "version": "1.0.0",
+  "version": "1.4.7",
   "private": true,
-  "description": "HG Lite - 黄果短剧极简客户端"
+  "description": "HG Lite - 多源短剧与直播客户端"
 }
