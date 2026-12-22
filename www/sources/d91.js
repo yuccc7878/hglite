@@ -49,12 +49,22 @@
     return (SOURCES.d91 && SOURCES.d91.base) || BASE;
   }
 
+  /* 2026-12：91crdjai.com 域名被运营商（中国移动江苏）推到反诈页，
+     所有该域名的请求（含 POST playback）都必须经 CF Worker 中转。
+     Worker 转发到 https://91crdjai.com，路径前缀 /91。
+     注意：playback 返回的 m3u8 与 ts 是 CDN 绝对地址（bustvg.cn /
+     hfdqcn.cn），CDN 未受劫持，仍保持直连，不走中转。 */
+  var RELAY = 'https://hglite.yuccc.xyz/91';
+
+  /* 站点自身地址（只用于 Referer，不用于请求路径） */
+  function siteBase() { return 'https://91crdjai.com'; }
+
   function fetchHTML(path) {
-    var b = myBase();
-    return fetch(b + path, {
+    var sb = siteBase();
+    return fetch(RELAY + path, {
       headers: {
         'Accept': 'text/html,application/xhtml+xml',
-        'Referer': b + '/'
+        'Referer': sb + '/'
       }
     }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -306,14 +316,13 @@
       var e = String(ep || 1);
       if (!/^[1-9]\d*$/.test(e)) return Promise.reject(new Error('无效的集数：' + ep));
 
-      var b = myBase();
-      return fetch(b + '/api/videos/' + num + '/episodes/' + e + '/playback', {
+      var sb = siteBase();
+      return fetch(RELAY + '/api/videos/' + num + '/episodes/' + e + '/playback', {
         method: 'POST',
         headers: {
           'Accept': 'application/json',
           'Content-Type': 'application/json',
-          'Referer': b + '/',
-          'Origin': b
+          'Referer': sb + '/'
         },
         body: '{}'
       }).then(function (r) {
@@ -326,7 +335,8 @@
           var st = d.streams || {};
           var url = st.main || st.hevc || st.preview || '';
           if (!url) throw new Error('该集暂无播放地址');
-          return { url: url, headers: { Referer: b + '/' }, raw: d };
+          /* m3u8/ts 是 CDN 绝对地址，CDN 未被劫持，Referer 仍用原站域名 */
+          return { url: url, headers: { Referer: sb + '/' }, raw: d };
         });
       });
     },
