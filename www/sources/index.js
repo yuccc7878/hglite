@@ -222,19 +222,109 @@ function normDetail(raw, src) {
 /* 当前正在看的作品属于哪个源（由 openDetail 写入） */
 var detailSource = null;
 
+/* ---------- 按天缓存 ----------
+ * 91 源有很大部分请求走 CF Worker（免费 10 万/天）。
+ * 列表/详情内容当天内基本不变（实测同一个 fragment 连拉 md5 完全一致），
+ * 所以按「天」缓存：当天首次拉取后，后续当天内命中缓存直接返回，
+ * 次日（按本地日期）自动失效重新拉。
+ *
+ * 不缓存的东西：
+ *   - play 播放地址：带 auth_key 时效，缓存会过期播不了
+ *   - search 搜索：关键词每次不同，缓存意义不大
+ *
+ * 存储：既放内存（dayCache）也放 localStorage（重启 App 保留），
+ * 空间不够（QuotaExceeded）就只存内存。
+ */
+var DAY_CACHE_KEY = 'hg_day_cache';
+var dayCache = {};          /* key -> { d: '2026-12-23', v: data } */
+var dayCacheDirty = false;
+
+function todayStamp() {
+  var d = new Date();
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+
+/* 启动检测：比较缓存里记录的日期和今天。
+   要求（用户 2026-12-23）：
+   - 如果上次打开与本次日期隔天了 → 自动清掉全部缓存，重新获取
+   - 如果还是当天 → 直接用旧缓存
+   实现：localStorage 另存上次日期 hg_cache_day；不一致就整个 removeItem */
+var DAY_STAMP_KEY = 'hg_cache_day';
+
+(function loadDayCache() {
+  var today = todayStamp();
+  try {
+    var lastDay = localStorage.getItem(DAY_STAMP_KEY);
+
+    /* 跨天：整块清掉（含上次的 day cache） */
+    if (lastDay && lastDay !== today) {
+      localStorage.removeItem(DAY_CACHE_KEY);
+      localStorage.removeItem(DAY_STAMP_KEY);
+      return;
+    }
+
+    /* 同日：恢复缓存 */
+    var raw = localStorage.getItem(DAY_CACHE_KEY);
+    if (raw) {
+      var json = JSON.parse(raw);
+      Object.keys(json || {}).forEach(function (k) {
+        var e = json[k];
+        if (e && e.d === today) dayCache[k] = e;
+      });
+    }
+    if (!lastDay) localStorage.setItem(DAY_STAMP_KEY, today);
+  } catch (e) { /* 坏数据忽略 */ }
+})();
+
+function saveDayCache() {
+  if (!dayCacheDirty) return;
+  dayCacheDirty = false;
+  try {
+    localStorage.setItem(DAY_CACHE_KEY, JSON.stringify(dayCache));
+    localStorage.setItem(DAY_STAMP_KEY, todayStamp());
+  } catch (e) { /* 超配额：保留内存缓存即可 */ }
+}
+
+/* 包装：当天命中直接返回，否则请求并写入缓存 */
+function dayCached(srcKey, key, fetcher) {
+  var k = srcKey + '|' + key;
+  var today = todayStamp();
+  var e = dayCache[k];
+  if (e && e.d === today) return Promise.resolve(e.v);
+  return fetcher().then(function (v) {
+    dayCache[k] = { d: today, v: v };
+    dayCacheDirty = true;
+    saveDayCache();
+    return v;
+  });
+}
+
 var api = {
-  feed: function (p, s) { return curAdapter().list({ page: p, size: s }); },
-  home: function () { return curAdapter().home(); },
-  category: function (c, p, s) { return curAdapter().list({ channel: c, page: p, size: s }); },
-  rank: function (k) { return curAdapter().rank(k); },
+  feed: function (p, s) {
+    return dayCached(currentSource, 'feed|' + p + '|' + s, function () {
+      return curAdapter().list({ page: p, size: s });
+    });
+  },
+  home: function () {
+    return dayCached(currentSource, 'home', function () { return curAdapter().home(); });
+  },
+  category: function (c, p, s) {
+    return dayCached(currentSource, 'cate|' + c + '|' + p + '|' + s, function () {
+      return curAdapter().list({ channel: c, page: p, size: s });
+    });
+  },
+  rank: function (k) {
+    return dayCached(currentSource, 'rank|' + k, function () { return curAdapter().rank(k); });
+  },
   search: function (q, p, s) { return searchAll(q, p, s); },
 
   /* id 可带源前缀，或显式传 src */
   video: function (id, src) {
     var s = src || detailSource || currentSource;
     var ad = (SOURCES[s] && SOURCES[s].adapter) || curAdapter();
-    return ad.detail(id);
+    return dayCached(s, 'detail|' + id, function () { return ad.detail(id); });
   },
+  /* 播放不缓存：auth_key 有短时效 */
   play: function (id, ep, src) {
     var s = src || detailSource || currentSource;
     var ad = (SOURCES[s] && SOURCES[s].adapter) || curAdapter();
