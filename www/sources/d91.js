@@ -54,7 +54,12 @@
      Worker 转发到 https://91crdjai.com，路径前缀 /91。
      注意：playback 返回的 m3u8 与 ts 是 CDN 绝对地址（bustvg.cn /
      hfdqcn.cn），CDN 未受劫持，仍保持直连，不走中转。 */
-  var RELAY = 'https://hglite.yuccc.xyz/91';
+  /* 2026-12-23 改：用根域路径 yuccc.xyz/hg/91
+     —— 之前用子域名 hglite.yuccc.xyz 时，CF 给的证书只含 yuccc.xyz
+     （没有 *.yuccc.xyz 通配符），WebView 会报证书主机名不匹配，
+     必须挂代理才能过；加一条 yuccc.xyz/hg/* → hglite-relay 路由，
+     走根域证书（SAN 包含 yuccc.xyz）就不需代理了。 */
+  var RELAY = 'https://yuccc.xyz/hg/91';
 
   /* 站点自身地址（只用于 Referer，不用于请求路径） */
   function siteBase() { return 'https://91crdjai.com'; }
