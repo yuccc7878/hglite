@@ -64,16 +64,19 @@
   /* 站点自身地址（只用于 Referer，不用于请求路径） */
   function siteBase() { return 'https://91crdjai.com'; }
 
+  /* 直连优先，CF 兜底（见 sources/index.js 的 fetchWithCfFallback）
+     域名没被劫持时走直连省 CF 配额；被劫持（反诈页/断网）自动切 CF。 */
   function fetchHTML(path) {
     var sb = siteBase();
-    return fetch(RELAY + path, {
+    var opt = {
+      method: 'GET',
       headers: {
         'Accept': 'text/html,application/xhtml+xml',
         'Referer': sb + '/'
       }
-    }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.text();
+    };
+    return fetchWithCfFallback('91', sb, path, opt).then(function (res) {
+      return res.text;
     });
   }
 
@@ -322,7 +325,7 @@
       if (!/^[1-9]\d*$/.test(e)) return Promise.reject(new Error('无效的集数：' + ep));
 
       var sb = siteBase();
-      return fetch(RELAY + '/api/videos/' + num + '/episodes/' + e + '/playback', {
+      var opt = {
         method: 'POST',
         headers: {
           'Accept': 'application/json',
@@ -330,19 +333,24 @@
           'Referer': sb + '/'
         },
         body: '{}'
-      }).then(function (r) {
-        return r.text().then(function (t) {
-          var j;
-          try { j = JSON.parse(t); } catch (err) { throw new Error('播放接口返回非 JSON'); }
-          if (j.status !== 1 || !j.data) throw new Error(j.msg || '该集暂无播放地址');
-          var d = j.data;
-          if (String(d.id) !== String(num)) throw new Error('媒体数据无效：id 不匹配');
-          var st = d.streams || {};
-          var url = st.main || st.hevc || st.preview || '';
-          if (!url) throw new Error('该集暂无播放地址');
-          /* m3u8/ts 是 CDN 绝对地址，CDN 未被劫持，Referer 仍用原站域名 */
-          return { url: url, headers: { Referer: sb + '/' }, raw: d };
-        });
+      };
+      function check(status, text) {
+        var j; try { j = JSON.parse(text); } catch (e) { return false; }
+        return !!j && j.status === 1 && !!j.data;
+      }
+      return fetchWithCfFallback('91', sb,
+          '/api/videos/' + num + '/episodes/' + e + '/playback', opt, check).then(function (res) {
+        var t = res.text;
+        var j;
+        try { j = JSON.parse(t); } catch (err) { throw new Error('播放接口返回非 JSON'); }
+        if (j.status !== 1 || !j.data) throw new Error(j.msg || '该集暂无播放地址');
+        var d = j.data;
+        if (String(d.id) !== String(num)) throw new Error('媒体数据无效：id 不匹配');
+        var st = d.streams || {};
+        var url = st.main || st.hevc || st.preview || '';
+        if (!url) throw new Error('该集暂无播放地址');
+        /* m3u8/ts 是 CDN 绝对地址，CDN 未被劫持，Referer 仍用原站域名 */
+        return { url: url, headers: { Referer: sb + '/' }, raw: d };
       });
     },
 

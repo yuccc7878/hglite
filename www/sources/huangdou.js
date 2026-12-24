@@ -32,16 +32,18 @@
     return (SOURCES.huangdou && SOURCES.huangdou.base) || BASE;
   }
 
+  /* 直连优先，CF 中转兜底（见 sources/index.js 的 fetchWithCfFallback） */
   function fetchHTML(path) {
     var b = myBase();
-    return fetch(b + path, {
+    var opt = {
+      method: 'GET',
       headers: {
         'Accept': 'text/html,application/xhtml+xml',
         'Referer': b + '/'
       }
-    }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.text();
+    };
+    return fetchWithCfFallback('huangdou', b, path, opt).then(function (res) {
+      return res.text;
     });
   }
 
@@ -339,27 +341,31 @@
       if (!/^[1-9]\d*$/.test(e)) return Promise.reject(new Error('无效的集数：' + ep));
 
       var b = myBase();
-      return fetch(b + '/api/videos/' + num + '/episodes/' + e + '/playback', {
+      var opt = {
         method: 'POST',
         headers: {
           'Accept': 'application/json',
           'Content-Type': 'application/json',
-          'Referer': b + '/',
-          'Origin': b
+          'Referer': b + '/'
         },
         body: '{}'
-      }).then(function (r) {
-        return r.text().then(function (t) {
-          var j;
-          try { j = JSON.parse(t); } catch (err) { throw new Error('播放接口返回非 JSON'); }
-          if (j.status !== 1 || !j.data) throw new Error(j.msg || '该集暂无播放地址');
-          var d = j.data;
-          if (String(d.id) !== String(num)) throw new Error('媒体数据无效：id 不匹配');
-          var st = d.streams || {};
-          var url = st.main || st.hevc || st.preview || '';
-          if (!url) throw new Error('该集暂无播放地址');
-          return { url: url, headers: { Referer: b + '/' }, raw: d };
-        });
+      };
+      function check(status, text) {
+        var j; try { j = JSON.parse(text); } catch (e) { return false; }
+        return !!j && j.status === 1 && !!j.data;
+      }
+      return fetchWithCfFallback('huangdou', b,
+          '/api/videos/' + num + '/episodes/' + e + '/playback', opt, check).then(function (res) {
+        var t = res.text;
+        var j;
+        try { j = JSON.parse(t); } catch (err) { throw new Error('播放接口返回非 JSON'); }
+        if (j.status !== 1 || !j.data) throw new Error(j.msg || '该集暂无播放地址');
+        var d = j.data;
+        if (String(d.id) !== String(num)) throw new Error('媒体数据无效：id 不匹配');
+        var st = d.streams || {};
+        var url = st.main || st.hevc || st.preview || '';
+        if (!url) throw new Error('该集暂无播放地址');
+        return { url: url, headers: { Referer: b + '/' }, raw: d };
       });
     },
 

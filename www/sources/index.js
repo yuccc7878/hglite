@@ -299,6 +299,68 @@ function dayCached(srcKey, key, fetcher) {
   });
 }
 
+/* ================== 直连优先，CF 中转兜底 ==================
+ * 背景：黄果 / 黄豆 / 91 的域名可能被运营商 DNS/SNI 劫持（返回反诈页），
+ *       或被防火长城阻断（fetch reject / SSL 失败）。
+ *       而 CF Worker 在境外，能正常访问。
+ *
+ * 策略：先试直连，判定「失败」就改走 CF。
+ *   「失败」包括：
+ *     1. fetch reject（网络错误 / 证书 / 超时）
+ *     2. HTTP 非 2xx
+ *     3. HTTP 200 但是反诈页（页面里含「反诈中心」字样）
+ *     4. 内容不是预期格式（可选，调用方传 validator）
+ *
+ * CF 中转路径约定：
+ *   https://yuccc.xyz/hg/<key>/<原路径>     key = 91 | huangguo | huangdou
+ * Worker 会把 /hg/<key>/xxx 转发到对应源站。
+ */
+var CF_BASE = 'https://yuccc.xyz/hg';
+
+/* 判定一段响应文本看起来是不是运营商反诈页 */
+function isAntiFraud(text) {
+  if (!text) return false;
+  return text.indexOf('反诈中心') >= 0 || text.indexOf('反诈') >= 0 && text.length < 20000;
+}
+
+/* 通用请求封装：直连优先，失败就切 CF 中转
+ *   key      : CF 里的源标识（'huangguo' / 'huangdou' / '91'）
+ *   base     : 直连用的 base（如 'https://huangguoai.io'）
+ *   path     : 接口路径（以 / 开头）
+ *   opt      : { method, headers, body }
+ *   check    : 可选校验函数 (status, text) => boolean；false 就视为失败走 CF
+ * 返回：{ resp, text, via }  via = 'direct' | 'cf'
+ */
+function fetchWithCfFallback(key, base, path, opt, check) {
+  opt = opt || {};
+  var method = opt.method || 'GET';
+  var headers = opt.headers || {};
+
+  function attempt(urlBase, tag) {
+    var h = {};
+    for (var k in headers) if (Object.prototype.hasOwnProperty.call(headers, k)) h[k] = headers[k];
+    var init = { method: method, headers: h };
+    if (opt.body !== undefined && opt.body !== null) init.body = opt.body;
+
+    return fetch(urlBase + path, init).then(function (r) {
+      return r.text().then(function (text) {
+        /* 判定失败：非 2xx / 反诈页 / 校验不过 */
+        var bad = !r.ok || isAntiFraud(text);
+        if (!bad && typeof check === 'function') bad = !check(r.status, text);
+        if (bad && tag === 'direct') {
+          throw new Error('direct_failed');   /* 触发外层 catch -> CF */
+        }
+        return { resp: r, text: text, via: tag };
+      });
+    });
+  }
+
+  return attempt(base, 'direct').catch(function () {
+    /* 直连失败 -> 走 CF */
+    return attempt(CF_BASE + '/' + key, 'cf');
+  });
+}
+
 var api = {
   feed: function (p, s) {
     return dayCached(currentSource, 'feed|' + p + '|' + s, function () {

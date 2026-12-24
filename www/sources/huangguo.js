@@ -34,24 +34,31 @@
     return b;
   }
 
+  /* 直连优先，CF 中转兜底（见 sources/index.js 的 fetchWithCfFallback） */
   function edge(path, method, body) {
     var b = myBase();
+    var m = method || 'GET';
     var opt = {
-      method: method || 'GET',
+      method: m,
       headers: { 'Accept': 'application/json', 'Referer': b + '/' }
     };
-    if (body !== undefined && body !== null && (method || 'GET') !== 'GET') {
+    if (body !== undefined && body !== null && m !== 'GET') {
       opt.headers['Content-Type'] = 'application/json';
       opt.body = JSON.stringify(body);
     }
-    return fetch(b + path, opt).then(function (r) {
-      return r.text().then(function (t) {
-        var j = null;
-        try { j = JSON.parse(t); } catch (e) {}
-        if (!j) throw new Error('HTTP ' + r.status + ' 响应非 JSON');
-        if (j.status !== 1) throw new Error(j.msg || ('接口异常 ' + r.status));
-        return j.data;
-      });
+    /* 校验：返回的必须是 JSON 且 status===1 */
+    function check(status, text) {
+      var j = null;
+      try { j = JSON.parse(text); } catch (e) { return false; }
+      return !!j && j.status === 1;
+    }
+    return fetchWithCfFallback('huangguo', b, path, opt, check).then(function (res) {
+      var t = res.text;
+      var j = null;
+      try { j = JSON.parse(t); } catch (e) {}
+      if (!j) throw new Error('HTTP ' + res.resp.status + ' 响应非 JSON');
+      if (j.status !== 1) throw new Error(j.msg || ('接口异常 ' + res.resp.status));
+      return j.data;
     });
   }
 
