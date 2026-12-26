@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
                 if (url == null) return null;
                 String u = url.toLowerCase();
                 boolean isSeg = u.contains(".ts");
-                boolean isKey = u.contains("crypt.key");
+                boolean isKey = u.contains("crypt.key") || u.contains("enc.key");
                 boolean isM3u8 = u.contains(".m3u8");
                 if (!isSeg && !isKey && !isM3u8) return null;
 
