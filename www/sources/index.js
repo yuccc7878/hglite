@@ -16,6 +16,8 @@ var SOURCES = {
     name: '黄果',
     color: '#FF9A3C',
     base: 'https://huangguoai.io',
+    /* 三条备用域名，自动降级（实测 2026-12：.io 可用，.com/.ai 被劫持） */
+    bases: ['https://huangguoai.io', 'https://huangguoai.com', 'https://huangguoai.ai'],
     /* 封面图床，按尝试顺序排列，首个失败自动降级 */
     coverHosts: ['https://pic.hfdqcn.cn', 'https://pic.qnlycc.cn', 'https://pic.drleao.cn'],
     /* 分类：cate 为接口参数，name 为展示名 */
@@ -65,7 +67,7 @@ var SOURCES = {
     name: '91短剧',
     color: '#E6C87A',
     base: 'https://91crdjai.com',
-    coverHosts: ['https://pic.hfdqcn.cn', 'https://new2.hfdqcn.cn', 'https://new.hfdqcn.cn', 'https://image.hfdqcn.cn', 'https://pic.bnghgs.cn'],
+    coverHosts: ['https://pic.bnghgs.cn'],
     channels: [
       { cate: 'duanju',    name: '成人短剧', desc: 'AI 与真人' },
       { cate: 'manju',     name: '成人漫剧', desc: '国创漫剧' },
@@ -105,9 +107,8 @@ var SOURCES = {
 
 /* 线路表：一个源可以有多条线路（备用域名） */
 var LINES = [
-  { name: '黄果 A (com)', base: 'https://huangguoai.com', src: 'huangguo' },
-  { name: '黄果 B (ai)',  base: 'https://huangguoai.ai',  src: 'huangguo', broken: true },
-  { name: '黄果 C (io)',  base: 'https://huangguoai.io',  src: 'huangguo' },
+  /* 黄果三条域名已合并为一个源：请求时自动按 io → com → ai 降级，不再手动选线路 */
+  { name: '黄果',          base: 'https://huangguoai.io',  src: 'huangguo' },
   { name: '黄豆',          base: 'https://aihuangdou.com', src: 'huangdou' },
   { name: '91短剧',        base: 'https://91crdjai.com',   src: 'd91' },
   { name: '直播',          base: 'https://zh.stripchat.com', src: 'live' }
@@ -138,11 +139,19 @@ function curAdapter() {
   return s.adapter;
 }
 
-/* 从 localStorage 恢复状态；非法值一律回落默认 */
+/* 从 localStorage 恢复状态；非法值一律回落默认。
+   优先按 hg_src 恢复（LINES 表变更后下标会错位，如黄果三线合并）。 */
 function restoreSourceState() {
+  var src = localStorage.getItem('hg_src');
+  if (src) {
+    for (var k = 0; k < LINES.length; k++) {
+      if (LINES[k].src === src && !LINES[k].broken) {
+        LINE_IDX = k; currentSource = LINES[k].src; return k;
+      }
+    }
+  }
   var li = parseInt(localStorage.getItem('hg_line') || '0', 10);
   if (!(li >= 0 && li < LINES.length)) li = 0;
-  /* 落在 broken 线路上则回落到第一条可用线路 */
   if (LINES[li].broken) {
     for (var i = 0; i < LINES.length; i++) {
       if (!LINES[i].broken && LINES[i].src === LINES[li].src) { li = i; break; }
@@ -325,18 +334,19 @@ function isAntiFraud(text) {
   return text.indexOf('反诈中心') >= 0 || text.indexOf('反诈') >= 0 && text.length < 20000;
 }
 
-/* 通用请求封装：直连优先，失败就切 CF 中转
+/* 通用请求封装：多 base 依次尝试 → 全部失败再切 CF 中转
  *   key      : CF 里的源标识（'huangguo' / 'huangdou' / '91'）
- *   base     : 直连用的 base（如 'https://huangguoai.io'）
+ *   base     : 直连用的 base，或 base 数组（黄果三条域名：io → com → ai）
  *   path     : 接口路径（以 / 开头）
  *   opt      : { method, headers, body }
- *   check    : 可选校验函数 (status, text) => boolean；false 就视为失败走 CF
+ *   check    : 可选校验函数 (status, text) => boolean；false 就视为失败
  * 返回：{ resp, text, via }  via = 'direct' | 'cf'
  */
 function fetchWithCfFallback(key, base, path, opt, check) {
   opt = opt || {};
   var method = opt.method || 'GET';
   var headers = opt.headers || {};
+  var bases = Array.isArray(base) ? base.slice() : [base];
 
   function attempt(urlBase, tag) {
     var h = {};
@@ -357,8 +367,13 @@ function fetchWithCfFallback(key, base, path, opt, check) {
     });
   }
 
-  return attempt(base, 'direct').catch(function () {
-    /* 直连失败 -> 走 CF */
+  /* 直连：按 bases 顺序逐个试，某个通过校验就用它 */
+  var chain = Promise.reject(new Error('no base'));
+  bases.forEach(function (b) {
+    chain = chain.catch(function () { return attempt(b, 'direct'); });
+  });
+  return chain.catch(function () {
+    /* 全部直连失败 -> 走 CF */
     return attempt(CF_BASE + '/' + key, 'cf');
   });
 }

@@ -17,26 +17,22 @@
 (function () {
   'use strict';
 
-  /* 底层请求：用黄果自己的 base。
-     黄果有多条线路（A/B/C），以全局 BASE 为准（用户选的那条）；
-     聚合搜索时若 BASE 被别的源覆盖，回落到注册表里的默认 base。 */
-  function myBase() {
+  /* 底层请求用的黄果域名候选表：
+     三条域名已合并为一个源，自动降级（io → com → ai）。
+     全局 BASE 若指向其中一个，把它提到最前（保留向后兼容）。 */
+  function myBases() {
     var conf = SOURCES.huangguo || {};
-    var b = BASE || conf.base;
-    /* BASE 必须属于黄果自己的线路，否则视为被污染 */
-    if (typeof LINES !== 'undefined') {
-      var ok = false;
-      for (var i = 0; i < LINES.length; i++) {
-        if (LINES[i].src === 'huangguo' && LINES[i].base === b) { ok = true; break; }
-      }
-      if (!ok) b = conf.base;
+    var list = (conf.bases && conf.bases.length ? conf.bases : [conf.base]).slice();
+    if (BASE && list.indexOf(BASE) >= 0) {
+      list = [BASE].concat(list.filter(function (x) { return x !== BASE; }));
     }
-    return b;
+    return list;
   }
 
-  /* 直连优先，CF 中转兜底（见 sources/index.js 的 fetchWithCfFallback） */
+  /* 直连多域名依次试，全失败再走 CF 中转（见 sources/index.js 的 fetchWithCfFallback） */
   function edge(path, method, body) {
-    var b = myBase();
+    var bases = myBases();
+    var b = bases[0];
     var m = method || 'GET';
     var opt = {
       method: m,
@@ -52,7 +48,7 @@
       try { j = JSON.parse(text); } catch (e) { return false; }
       return !!j && j.status === 1;
     }
-    return fetchWithCfFallback('huangguo', b, path, opt, check).then(function (res) {
+    return fetchWithCfFallback('huangguo', bases, path, opt, check).then(function (res) {
       var t = res.text;
       var j = null;
       try { j = JSON.parse(t); } catch (e) {}
