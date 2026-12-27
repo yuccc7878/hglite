@@ -25,14 +25,14 @@
      实测：scope=category 只认这三个 key，其他分类必须走分类页直访 */
   var FRAG_KEY = { duanju: 'duanju', manju: 'dongman-sm', shipin: 'videos' };
   /* 分类页路径（fragment 不支持的分类走这里） */
-  var PAGE_PATH = { duanju: '/duanju/', manju: '/manju/', zhenrenju: '/zhenrenju/', shipin: '/shipin/' };
+  var PAGE_PATH = { duanju: '/duanju/', manju: '/manju/', zhenrenju: '/zhenrenju/', shipin: '/shipin/', manhua: '/manhua/', xiaoshuo: '/xiaoshuo/' };
 
   /* 从 href 里抽作品 id 和集数
      /duanju/10813-suoqingzhou1/      -> { ch:'duanju', id:'duanju/10813', ep:null }
      /duanju/10813-suoqingzhou1/1/    -> { ch:'duanju', id:'duanju/10813', ep:'1' } */
   function parseHref(href) {
     if (!href) return null;
-    var m = /^\/(duanju|manju|zhenrenju|shipin)\/([1-9]\d*)(?:-[^/]*)?(?:\/([1-9]\d*))?\/?$/.exec(href);
+    var m = /^\/(duanju|manju|zhenrenju|shipin|manhua|xiaoshuo)\/([1-9]\d*)(?:-[^/]*)?(?:\/([1-9]\d*))?\/?$/.exec(href);
     if (!m) return null;
     return { ch: m[1], id: m[1] + '/' + m[2], num: m[2], ep: m[3] || null };
   }
@@ -315,6 +315,44 @@
           tags: tags,
           counts: counts
         }, 'd91');
+      });
+    },
+
+    /* 漫画/小说阅读：
+       漫画 (/manhua/{id}/{话}/)：.comic-page 的 data-src 为 AES 加密图片（与封面同一套 key/iv）
+       小说 (/xiaoshuo/{id}/{章}/) ：<article> 内 <p> 为正文文本
+       返回 { kind:'comic'|'novel', title, pages:[url]|text } */
+    reader: function (id, ep) {
+      var ch = String(id).split('/')[0];
+      var num = numericId(id);
+      var e = String(ep || 1);
+      if (!num || !/^[1-9]\d*$/.test(e)) return Promise.reject(new Error('无效的阅读参数'));
+      var path = '/' + ch + '/' + num + '/' + e + '/';
+      return fetchHTML(path).then(function (html) {
+        var doc = parseDoc(html);
+        var h = doc.querySelector('.detail-title, h1, .novel-h');
+        var title = h ? (h.textContent || '').trim() : '';
+        if (ch === 'manhua') {
+          var pages = [];
+          var imgs = doc.querySelectorAll('img.comic-page');
+          for (var i = 0; i < imgs.length; i++) {
+            var u = imgs[i].getAttribute('data-src') || imgs[i].getAttribute('src') || '';
+            if (u && u.indexOf('data:image') !== 0) pages.push(u);
+          }
+          return { kind: 'comic', title: title, pages: pages };
+        }
+        /* 小说：正文在 article 内，去掉 h2 标题行后按段拼接 */
+        var art = doc.querySelector('article');
+        var ps = art ? art.querySelectorAll('p') : [];
+        var parts = [];
+        for (var j = 0; j < ps.length; j++) {
+          var t = (ps[j].textContent || '').replace(/\s+/g, ' ').trim();
+          if (t) parts.push(t);
+        }
+        var chapTitle = '';
+        var ch2 = art ? art.querySelector('h2') : null;
+        if (ch2) chapTitle = (ch2.textContent || '').trim();
+        return { kind: 'novel', title: title, chapter: chapTitle, text: parts.join('\n\n') };
       });
     },
 

@@ -210,6 +210,13 @@ a{color:var(--pri);text-decoration:none}
   width:min(74vw,300px);max-height:56vh;overflow-y:auto;background:rgba(22,22,28,.98);
   border:1px solid var(--line);border-radius:13px;padding:8px;display:none}
 .plist.on{display:block}
+/* 漫画 / 小说阅读页 */
+#readScroll{width:100%}
+.read-comic{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 0 24px}
+.read-comic img{width:100%;max-width:900px;height:auto;display:block;background:#111}
+.read-novel{padding:14px 16px 40px;line-height:1.9;font-size:15.5px;color:#e6e6ea;white-space:pre-wrap}
+.read-novel h2{font-size:17px;margin:0 0 12px;color:#ffd479}
+
 .plist .ep{margin:3px}
 
 .sheet{position:fixed;inset:0;z-index:80;display:none;align-items:flex-end;
@@ -352,6 +359,13 @@ a{color:var(--pri);text-decoration:none}
       </button>
     </div>
     <div class="scroll" id="detailScroll"></div>
+  </section>
+  <section class="page" id="pgRead">
+    <div class="top">
+      <button class="iconbtn" id="btnBackRead"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <h1 id="readTitle">阅读</h1>
+    </div>
+    <div class="scroll" id="readScroll"></div>
   </section>
 
 </div>
@@ -1101,8 +1115,11 @@ function openDetail(id, src) {
     curDetail = v;
     $('#detailTitle').textContent = v.title || '详情';
     var eps = v.episodes || [];
+    var chn = String(v.id || '').split('/')[0];
+    var unit = chn === 'manhua' ? '话' : (chn === 'xiaoshuo' ? '章' : '集');
+    var isRead = (chn === 'manhua' || chn === 'xiaoshuo');
     var epHTML = eps.map(function (e) {
-      return '<button class="ep" data-ep="' + e.ep_num + '">第' + e.ep_num + '集</button>';
+      return '<button class="ep" data-ep="' + e.ep_num + '">第' + e.ep_num + unit + '</button>';
     }).join('');
     var tags = (v.tags || []).map(function (t) { return '<i>' + esc(t) + '</i>'; }).join('');
     var counts = v.counts || {};
@@ -1114,7 +1131,7 @@ function openDetail(id, src) {
           '<h2>' + esc(v.title) + '</h2>' +
           '<div class="row">' +
             (v.score ? '<em>' + v.score + '分</em>' : '') +
-            '<span>' + (v.episode_count || eps.length) + '集</span>' +
+            '<span>' + (v.episode_count || eps.length) + unit + '</span>' +
             '<span>' + (v.is_finished ? '已完结' : '连载中') + '</span>' +
           '</div>' +
           '<div class="row">' +
@@ -1128,7 +1145,7 @@ function openDetail(id, src) {
       (v.description ? '<div class="desc">' + esc(v.description) + '</div>' : '') +
       '<div class="acts">' +
         '<button class="btn pri" id="btnPlayAll">' +
-          '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>播放</button>' +
+          '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>' + (isRead ? '阅读' : '播放') + '</button>' +
         '<button class="btn gh" id="btnLinks">' +
           '<svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1"/><path d="M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1"/></svg>直链</button>' +
         '<button class="btn gh" id="btnDlAll">' +
@@ -1138,7 +1155,7 @@ function openDetail(id, src) {
       '</div>' +
       '<div class="eplist" id="detailEps">' + epHTML + '</div>';
 
-    $('#btnPlayAll').onclick = function () { playEp(1); };
+    $('#btnPlayAll').onclick = function () { if (isRead) openRead(1); else playEp(1); };
     $('#btnLinks').onclick = showAllLinks;
     $('#btnCover').onclick = saveCover;
     $('#btnDlAll').onclick = showDownloadPicker;
@@ -1158,7 +1175,7 @@ function openDetail(id, src) {
 
     var btns = sc.querySelectorAll('.ep[data-ep]');
     for (var i = 0; i < btns.length; i++) {
-      btns[i].onclick = function () { playEp(parseInt(this.getAttribute('data-ep'), 10)); };
+      btns[i].onclick = function () { var e = parseInt(this.getAttribute('data-ep'), 10); if (isRead) openRead(e); else playEp(e); };
     }
   }).catch(function (e) {
     sc.innerHTML = emptyHTML('加载失败：' + e.message);
@@ -1436,6 +1453,39 @@ function closePlayer() {
   try {
     if (window.HG && window.HG.clearPlayContext) window.HG.clearPlayContext();
   } catch (e) {}
+}
+
+/* ================= 阅读（漫画 / 小说） ================= */
+/* 从详情页点第N话/第N章进入；
+   漫画：每页是 AES 加密图片（与封面同 key/iv），复用 decodeCover 解密；
+   小说：直接渲染纯文本段落。 */
+function openRead(ep) {
+  if (!curDetail) return;
+  push('pgRead');
+  var title = curDetail.title || '';
+  $('#readTitle').textContent = title;
+  var sc = $('#readScroll');
+  sc.innerHTML = loadingHTML();
+
+  api.read(curDetail.id, ep, detailSource).then(function (r) {
+    if (!r) throw new Error('无内容');
+    if (r.kind === 'comic') {
+      if (!r.pages || !r.pages.length) throw new Error('该话没有图片');
+      sc.innerHTML = '<div class="read-comic">' +
+        r.pages.map(function (u) {
+          return '<img data-cover="' + esc(u) + '" referrerpolicy="no-referrer" alt="">';
+        }).join('') + '</div>';
+      hydrateCovers(sc);
+    } else {
+      var txt = esc(r.text || '');
+      if (!txt) throw new Error('该章没有正文');
+      sc.innerHTML = '<div class="read-novel">' +
+        (r.chapter ? '<h2>' + esc(r.chapter) + '</h2>' : '') +
+        txt + '</div>';
+    }
+  }).catch(function (e) {
+    sc.innerHTML = emptyHTML('加载失败：' + e.message);
+  });
 }
 
 /* ================= 全集直链 ================= */
@@ -1905,6 +1955,7 @@ $('#btnSet').onclick = openSettings;
 $('#btnCloseSheet').onclick = closeSheet;
 $('#btnBackChan').onclick = back;
 $('#btnBackDetail').onclick = back;
+$('#btnBackRead').onclick = back;
 $('#btnCloseP').onclick = closePlayer;
 $('#btnEpList').onclick = toggleEpList;
 $('#btnPlay').onclick = togglePlay;

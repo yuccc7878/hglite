@@ -65,12 +65,14 @@ var SOURCES = {
     name: '91短剧',
     color: '#E6C87A',
     base: 'https://91crdjai.com',
-    coverHosts: ['https://pic.hfdqcn.cn', 'https://new2.hfdqcn.cn', 'https://new.hfdqcn.cn', 'https://image.hfdqcn.cn'],
+    coverHosts: ['https://pic.hfdqcn.cn', 'https://new2.hfdqcn.cn', 'https://new.hfdqcn.cn', 'https://image.hfdqcn.cn', 'https://pic.bnghgs.cn'],
     channels: [
       { cate: 'duanju',    name: '成人短剧', desc: 'AI 与真人' },
       { cate: 'manju',     name: '成人漫剧', desc: '国创漫剧' },
       { cate: 'zhenrenju', name: '真人剧',   desc: '实拍短剧' },
-      { cate: 'shipin',    name: '成人视频', desc: '长视频' }
+      { cate: 'shipin',    name: '成人视频', desc: '长视频' },
+      { cate: 'manhua',    name: '成人漫画', desc: '图集阅读' },
+      { cate: 'xiaoshuo',  name: '成人小说', desc: '文字阅读' }
     ],
     sorts: [
       { key: 'hot', name: '热门' },
@@ -79,7 +81,7 @@ var SOURCES = {
     hotWords: ['神瞳', '换脸', '母亲', '白洁', '漫剧', 'NTR', '人妻', '催眠', '姐姐', '魔改'],
     listType: 'html',
     /* 91 的 id 是复合的：duanju/10813 */
-    idPattern: /^(?:duanju|manju|zhenrenju|shipin)\/[1-9]\d*$/,
+    idPattern: /^(?:duanju|manju|zhenrenju|shipin|manhua|xiaoshuo)\/[1-9]\d*$/,
     adapter: null   /* 由 sources/d91.js 填充 */
   },
 
@@ -391,5 +393,13 @@ var api = {
     var s = src || detailSource || currentSource;
     var ad = (SOURCES[s] && SOURCES[s].adapter) || curAdapter();
     return ad.playback(id, ep);
+  },
+
+  /* 漫画 / 小说阅读（不缓存：页内图片带签名的 auth_key） */
+  read: function (id, ep, src) {
+    var s = src || detailSource || currentSource;
+    var ad = (SOURCES[s] && SOURCES[s].adapter) || curAdapter();
+    if (!ad.reader) return Promise.reject(new Error('该源不支持阅读'));
+    return ad.reader(id, ep);
   }
 };
