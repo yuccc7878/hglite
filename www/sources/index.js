@@ -342,11 +342,38 @@ function isAntiFraud(text) {
  *   check    : 可选校验函数 (status, text) => boolean；false 就视为失败
  * 返回：{ resp, text, via }  via = 'direct' | 'cf'
  */
+/* 单次请求超时（毫秒）。被劫持的域名会挂到系统默认超时（十几秒），
+   必须自己掐掉，否则首页三个请求会串行等很久。 */
+var REQ_TIMEOUT_MS = 2500;
+
+/* 记住每个源上次成功的链路（'direct:<base>' 或 'cf'），下次优先走它，
+   避免每次都对已挂的域名重试一遍。内存级，重启后重新探测。 */
+var _viaMemo = {};
+/* 同一源正在探测时，其他并发请求先等它出结果，避免首页 3 个接口各自并发探测 3 个域名 */
+var _probing = {};
+
+function timeoutFetch(url, init, ms) {
+  if (typeof AbortController === 'undefined') return fetch(url, init);
+  var ctrl = new AbortController();
+  var timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, ms || REQ_TIMEOUT_MS);
+  var opt2 = {};
+  for (var k in init) if (Object.prototype.hasOwnProperty.call(init, k)) opt2[k] = init[k];
+  opt2.signal = ctrl.signal;
+  return fetch(url, opt2).then(function (r) {
+    clearTimeout(timer);
+    return r;
+  }).catch(function (e) {
+    clearTimeout(timer);
+    throw e;
+  });
+}
+
 function fetchWithCfFallback(key, base, path, opt, check) {
   opt = opt || {};
   var method = opt.method || 'GET';
   var headers = opt.headers || {};
   var bases = Array.isArray(base) ? base.slice() : [base];
+  var timeoutMs = opt.timeoutMs || REQ_TIMEOUT_MS;
 
   function attempt(urlBase, tag) {
     var h = {};
@@ -354,7 +381,7 @@ function fetchWithCfFallback(key, base, path, opt, check) {
     var init = { method: method, headers: h };
     if (opt.body !== undefined && opt.body !== null) init.body = opt.body;
 
-    return fetch(urlBase + path, init).then(function (r) {
+    return timeoutFetch(urlBase + path, init, timeoutMs).then(function (r) {
       return r.text().then(function (text) {
         /* 判定失败：非 2xx / 反诈页 / 校验不过 */
         var bad = !r.ok || isAntiFraud(text);
@@ -362,20 +389,77 @@ function fetchWithCfFallback(key, base, path, opt, check) {
         if (bad && tag === 'direct') {
           throw new Error('direct_failed');   /* 触发外层 catch -> CF */
         }
-        return { resp: r, text: text, via: tag };
+        return { resp: r, text: text, via: tag, base: urlBase };
       });
     });
   }
 
-  /* 直连：按 bases 顺序逐个试，某个通过校验就用它 */
-  var chain = Promise.reject(new Error('no base'));
-  bases.forEach(function (b) {
-    chain = chain.catch(function () { return attempt(b, 'direct'); });
-  });
-  return chain.catch(function () {
-    /* 全部直连失败 -> 走 CF */
-    return attempt(CF_BASE + '/' + key, 'cf');
-  });
+  /* 记忆命中：直接走上次成功的那条，失败再回退到完整探测 */
+  var memo = _viaMemo[key];
+  var prefer = null;
+  if (memo === 'cf') {
+    prefer = attempt(CF_BASE + '/' + key, 'cf');
+  } else if (memo && memo.indexOf('direct:') === 0) {
+    var mb = memo.slice(7);
+    if (bases.indexOf(mb) >= 0) prefer = attempt(mb, 'direct');
+  }
+
+  function probeAll() {
+    /* 直连：对 bases 并发探测，取最先通过校验的那个（黄果三条域名） */
+    if (bases.length === 1) {
+      return attempt(bases[0], 'direct').then(function (res) {
+        _viaMemo[key] = 'direct:' + bases[0];
+        return res;
+      }).catch(function () {
+        return attempt(CF_BASE + '/' + key, 'cf').then(function (res) {
+          _viaMemo[key] = 'cf';
+          return res;
+        });
+      });
+    }
+    function race() {
+      return new Promise(function (resolve, reject) {
+        var pending = bases.length, failed = [];
+        bases.forEach(function (b) {
+          attempt(b, 'direct').then(function (res) {
+            if (res && res.__won) return;
+            res.__won = true; resolve(res);
+          }, function (e) {
+            failed.push(b);
+            if (failed.length === bases.length) reject(new Error('all direct failed'));
+          });
+        });
+      });
+    }
+    return race().then(function (res) {
+      _viaMemo[key] = 'direct:' + (res.base || bases[0]);
+      return res;
+    }).catch(function () {
+      return attempt(CF_BASE + '/' + key, 'cf').then(function (res) {
+        _viaMemo[key] = 'cf';
+        return res;
+      });
+    });
+  }
+
+  if (prefer) return prefer.catch(function () { return probeAll(); });
+
+  /* 已有同源探测进行中：等它出结果后直接用它的链路 */
+  if (_probing[key]) {
+    return _probing[key].then(function () {
+      var m2 = _viaMemo[key];
+      if (m2 === 'cf') return attempt(CF_BASE + '/' + key, 'cf');
+      if (m2 && m2.indexOf('direct:') === 0) {
+        var b2 = m2.slice(7);
+        if (bases.indexOf(b2) >= 0) return attempt(b2, 'direct');
+      }
+      return probeAll();
+    }, function () { return probeAll(); });
+  }
+
+  var pr = probeAll();
+  _probing[key] = pr.then(function () { delete _probing[key]; }, function () { delete _probing[key]; });
+  return pr;
 }
 
 var api = {
