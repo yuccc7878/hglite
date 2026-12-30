@@ -272,7 +272,7 @@ a{color:var(--pri);text-decoration:none}
 
   <section class="page on" id="pgHome">
     <div class="top">
-      <h1>黄果短剧</h1>
+      <h1 id="homeTitle">黄果短剧</h1>
       <button class="iconbtn" id="btnSet" aria-label="设置">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 008 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H2a2 2 0 110-4h.09A1.65 1.65 0 004.6 8a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V2a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H22a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
       </button>
@@ -1887,6 +1887,14 @@ function openSettings() {
  *   - 切线路（同源不同域名）：只改 BASE，不重置业务数据
  *   - 切源（不同站点）：必须重置所有页缓存
  */
+/* 左上角标题跟随当前源 */
+function syncSourceTitle() {
+  var el = $('#homeTitle');
+  if (!el) return;
+  var conf = srcConf();
+  el.textContent = (conf && conf.name) ? conf.name : 'HGLite';
+}
+
 function switchLine(idx) {
   var line = LINES[idx];
   if (!line) return;
@@ -1906,6 +1914,7 @@ function switchLine(idx) {
   /* 源变了：CHANNELS / HOT_WORDS / 封面图床 全部跟着换 */
   if (srcChanged) {
     var conf = srcConf();
+    syncSourceTitle();
     CHANNELS = conf.channels;
     HOT_WORDS = conf.hotWords;
     if (conf.coverHosts && conf.coverHosts.length) {
@@ -2186,6 +2195,7 @@ history.pushState(null, '', '');
 
 /* 启动 */
 restoreSourceState();
+syncSourceTitle();
 /* 按恢复后的源同步一次全局配置（CHANNELS / HOT_WORDS / 封面图床） */
 (function () {
   var conf = srcConf();
