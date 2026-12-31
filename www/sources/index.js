@@ -102,6 +102,29 @@ var SOURCES = {
     idPattern: /^(?:\d{6,12}|[A-Za-z0-9_]{1,64}\/[1-9]\d{0,11})$/,
     noSearch: true,
     adapter: null
+  },
+
+  /* KoreanBJ.club 录播（韩主播回放）。
+     id 是站内 slug（URL 编码的韩文），含 % 和 - 下划线。 */
+  kbjrec: {
+    key: 'kbjrec',
+    name: '韩B录屏',
+    color: '#8D2738',
+    base: 'https://ww1.koreanbj.club',
+    coverHosts: ['https://ww1.koreanbj.club'],
+    channels: [
+      { cate: 'popular', name: '热门', desc: '最多观看' },
+      { cate: 'latest',  name: '最新', desc: '最近更新' }
+    ],
+    sorts: [
+      { key: 'popular', name: '热门' },
+      { key: 'latest',  name: '最新' }
+    ],
+    hotWords: ['韩国', '主播', '录播'],
+    listType: 'html',
+    idPattern: /^[A-Za-z0-9%._~-]{1,220}$/,
+    noSearch: true,
+    adapter: null   /* 由 sources/koreanbj.js 填充 */
   }
 };
 
@@ -111,7 +134,8 @@ var LINES = [
   { name: '黄果',          base: 'https://huangguoai.io',  src: 'huangguo' },
   { name: '黄豆',          base: 'https://aihuangdou.com', src: 'huangdou' },
   { name: '91短剧',        base: 'https://91crdjai.com',   src: 'd91' },
-  { name: '直播',          base: 'https://zh.stripchat.com', src: 'live' }
+  { name: '直播',          base: 'https://zh.stripchat.com', src: 'live' },
+  { name: '韩B录屏',      base: 'https://ww1.koreanbj.club', src: 'kbjrec' }
 ];
 
 /* 当前状态 */
