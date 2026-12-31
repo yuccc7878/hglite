@@ -17,7 +17,7 @@ var SOURCES = {
     color: '#FF9A3C',
     base: 'https://huangguoai.io',
     /* 三条备用域名，自动降级（实测 2026-12：.io 可用，.com/.ai 被劫持） */
-    bases: ['https://huangguoai.io', 'https://huangguoai.com', 'https://huangguoai.ai'],
+    bases: ['https://huangguodrama.io', 'https://huangguoai.io', 'https://huangguoai.com', 'https://f17d8.gcnvuvpqf.cc', 'https://xr6w.gcnvuvpqf.cc'],
     /* 封面图床，按尝试顺序排列，首个失败自动降级 */
     coverHosts: ['https://pic.hfdqcn.cn', 'https://pic.qnlycc.cn', 'https://pic.drleao.cn'],
     /* 分类：cate 为接口参数，name 为展示名 */
@@ -383,13 +383,13 @@ function fetchWithCfFallback(key, base, path, opt, check) {
   var bases = Array.isArray(base) ? base.slice() : [base];
   var timeoutMs = opt.timeoutMs || REQ_TIMEOUT_MS;
 
-  function attempt(urlBase, tag) {
+  function attempt(urlBase, tag, toMs) {
     var h = {};
     for (var k in headers) if (Object.prototype.hasOwnProperty.call(headers, k)) h[k] = headers[k];
     var init = { method: method, headers: h };
     if (opt.body !== undefined && opt.body !== null) init.body = opt.body;
 
-    return timeoutFetch(urlBase + path, init, timeoutMs).then(function (r) {
+    return timeoutFetch(urlBase + path, init, toMs || timeoutMs).then(function (r) {
       return r.text().then(function (text) {
         /* 判定失败：非 2xx / 反诈页 / 校验不过 */
         var bad = !r.ok || isAntiFraud(text) || isCfBlocked(text);
@@ -417,24 +417,29 @@ function fetchWithCfFallback(key, base, path, opt, check) {
     if (bases.indexOf(mb) >= 0) prefer = attempt(mb, 'direct');
   }
 
-  function probeAll() {
+  function probeAll(looseMs) {
+    var to = looseMs || timeoutMs;
     /* 直连：对 bases 并发探测，取最先通过校验的那个（黄果三条域名） */
     if (bases.length === 1) {
-      return attempt(bases[0], 'direct').then(function (res) {
+      return attempt(bases[0], 'direct', to).then(function (res) {
         _viaMemo[mkey] = 'direct:' + bases[0];
         return res;
       }).catch(function () {
-        return attempt(CF_BASE + '/' + key, 'cf').then(function (res) {
+        return attempt(CF_BASE + '/' + key, 'cf', to).then(function (res) {
           _viaMemo[mkey] = 'cf';
           return res;
+        }).catch(function (e) {
+          /* CF 被目标站 WAF 拦：直连可能是被 2.5s 超时误杀，放宽到 8s 再试一次 */
+          if (e && e.cfBlocked) return attempt(bases[0], 'direct', 8000);
+          throw e;
         });
       });
     }
-    function race() {
+    function race(innerMs) {
       return new Promise(function (resolve, reject) {
         var pending = bases.length, failed = [];
         bases.forEach(function (b) {
-          attempt(b, 'direct').then(function (res) {
+          attempt(b, 'direct', innerMs).then(function (res) {
             if (res && res.__won) return;
             res.__won = true; resolve(res);
           }, function (e) {
@@ -451,6 +456,12 @@ function fetchWithCfFallback(key, base, path, opt, check) {
       return attempt(CF_BASE + '/' + key, 'cf').then(function (res) {
         _viaMemo[mkey] = 'cf';
         return res;
+      }).catch(function (e) {
+        if (e && e.cfBlocked) {
+          /* 放宽超时重试直连 */
+          return race(8000);
+        }
+        throw e;
       });
     });
   }

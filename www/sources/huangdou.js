@@ -26,23 +26,95 @@
   /* 分类 -> fragment 的 key。实测只认这三个 */
   var FRAG_KEY = { duanju: 'duanju', manju: 'dongman-sm', mogai: 'videos' };
 
-  /* 每个源用自己注册的 base，不依赖全局 BASE
-     （聚合搜索时三个源并发，全局 BASE 会被互相覆盖导致串源） */
-  function myBase() {
-    return (SOURCES.huangdou && SOURCES.huangdou.base) || BASE;
+  /* ================= 备用域名（官方镜像） =================
+     黄豆主域 aihuangdou.com 在直连网络下会被墙（15s 超时），
+     但站点自己的镜像域名在直连下能 200。
+     镜像列表来自官方发布页 huangdoudj.pages.dev/publish.js：
+         var urls = ['fqbsvqpl.cc', 'mcdkghtu.cc', ...]
+         var subdomains = ['thu','pku',...]
+     拼法：https://<前缀>.<域名> 。直连下实测只有 sezbfidww.cc 系列可用。
+     拉取结果缓存一天（localStorage）。 */
+  var MIRROR_PUBLISH = 'https://huangdoudj.pages.dev/publish.js';
+  var STATIC_MIRRORS = [
+    'https://a0de7.sezbfidww.cc',
+    'https://drby.sezbfidww.cc',
+    'https://t1ls31.sezbfidww.cc'
+  ];
+  var MIRROR_KEY = 'hg_hd_mirrors';
+  var _mirrors = null;
+
+  function loadMirrorCache() {
+    try {
+      var raw = localStorage.getItem(MIRROR_KEY);
+      if (!raw) return null;
+      var j = JSON.parse(raw);
+      if (j && j.day === todayStamp() && j.list && j.list.length) return j.list;
+    } catch (e) {}
+    return null;
+  }
+
+  /* 先从 publish.js 拉动态域名，失败/过期就用缓存 + 静态兜底 */
+  function fetchMirrors() {
+    var cached = loadMirrorCache();
+    if (cached) return Promise.resolve(cached);
+    return timeoutFetch(MIRROR_PUBLISH, { method: 'GET', headers: { 'Accept': 'application/javascript' } }, 6000)
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (txt) {
+        var list = [];
+        var um = /var\s+urls\s*=\s*\[([\s\S]*?)\]/.exec(txt || '');
+        var sm = /var\s+subdomains\s*=\s*\[([\s\S]*?)\]/.exec(txt || '');
+        if (um && sm) {
+          var domains = (um[1].match(/'([^']+)'/g) || []).map(function (x) { return x.replace(/'/g, '').trim(); });
+          var subs = (sm[1].match(/'([a-z0-9]+)'/g) || []).map(function (x) { return x.replace(/'/g, '').trim(); });
+          for (var i = 0; i < subs.length && list.length < 8; i++) {
+            for (var j = 0; j < domains.length && list.length < 8; j++) {
+              list.push('https://' + subs[i] + '.' + domains[j]);
+            }
+          }
+        }
+        if (!list.length) list = STATIC_MIRRORS.slice();
+        try { localStorage.setItem(MIRROR_KEY, JSON.stringify({ day: todayStamp(), list: list })); } catch (e) {}
+        return list;
+      })
+      .catch(function () { return STATIC_MIRRORS.slice(); });
+  }
+
+  /* 主域 + 镜像作为候选。
+     顺序：静态兜底（直连实测可用的 sezbfidww.cc）→ 动态镜像 → 主域。
+     主域放最后，因为它被墙时不白占探测名额。 */
+  function myBases() {
+    var main = (SOURCES.huangdou && SOURCES.huangdou.base) || BASE;
+    var list = STATIC_MIRRORS.slice();
+    if (_mirrors) list = list.concat(_mirrors);
+    if (SOURCES.huangdou && SOURCES.huangdou.bases) list = list.concat(SOURCES.huangdou.bases);
+    list.push(main);
+    var seen = {}, out = [];
+    for (var i = 0; i < list.length; i++) {
+      if (!seen[list[i]]) { seen[list[i]] = 1; out.push(list[i]); }
+    }
+    return out.slice(0, 6);   /* 最多 6 个候选，控制并发探测 */
+  }
+
+  /* 首次请求前先探一次镜像列表 */
+  function ensureMirrors() {
+    if (_mirrors) return Promise.resolve();
+    return fetchMirrors().then(function (l) { _mirrors = l; });
   }
 
   /* 直连优先，CF 中转兜底（见 sources/index.js 的 fetchWithCfFallback） */
   function fetchHTML(path) {
-    var b = myBase();
-    var opt = {
-      method: 'GET',
-      headers: {
-        'Accept': 'text/html,application/xhtml+xml',
-        'Referer': b + '/'
-      }
-    };
-    return fetchWithCfFallback('huangdou', b, path, opt).then(function (res) {
+    return ensureMirrors().then(function () {
+      var bases = myBases();
+      var b = bases[0];
+      var opt = {
+        method: 'GET',
+        headers: {
+          'Accept': 'text/html,application/xhtml+xml',
+          'Referer': b + '/'
+        }
+      };
+      return fetchWithCfFallback('huangdou', bases, path, opt);
+    }).then(function (res) {
       return res.text;
     });
   }
@@ -340,7 +412,8 @@
       var e = String(ep || 1);
       if (!/^[1-9]\d*$/.test(e)) return Promise.reject(new Error('无效的集数：' + ep));
 
-      var b = myBase();
+      var bases = myBases();
+      var b = bases[0];
       var opt = {
         method: 'POST',
         headers: {
@@ -354,7 +427,9 @@
         var j; try { j = JSON.parse(text); } catch (e) { return false; }
         return !!j && j.status === 1 && !!j.data;
       }
-      return fetchWithCfFallback('huangdou', b,
+      return ensureMirrors().then(function () {
+        bases = myBases();
+        return fetchWithCfFallback('huangdou', bases,
           '/api/videos/' + num + '/episodes/' + e + '/playback', opt, check).then(function (res) {
         var t = res.text;
         var j;
@@ -366,6 +441,7 @@
         var url = st.main || st.hevc || st.preview || '';
         if (!url) throw new Error('该集暂无播放地址');
         return { url: url, headers: { Referer: b + '/' }, raw: d };
+        });
       });
     },
 
