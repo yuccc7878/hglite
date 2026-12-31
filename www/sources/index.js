@@ -328,6 +328,14 @@ function dayCached(srcKey, key, fetcher) {
  */
 var CF_BASE = 'https://yuccc.xyz/hg';
 
+/* 判定是 Cloudflare 的拦截页（目标站 WAF 挡 Worker 出口 IP 时常见） */
+function isCfBlocked(text) {
+  if (!text) return false;
+  return text.indexOf('Attention Required! | Cloudflare') >= 0 ||
+         text.indexOf('Sorry, you have been blocked') >= 0 ||
+         (text.indexOf('cloudflare') >= 0 && text.indexOf('Ray ID') >= 0 && text.length < 8000);
+}
+
 /* 判定一段响应文本看起来是不是运营商反诈页 */
 function isAntiFraud(text) {
   if (!text) return false;
@@ -384,18 +392,23 @@ function fetchWithCfFallback(key, base, path, opt, check) {
     return timeoutFetch(urlBase + path, init, timeoutMs).then(function (r) {
       return r.text().then(function (text) {
         /* 判定失败：非 2xx / 反诈页 / 校验不过 */
-        var bad = !r.ok || isAntiFraud(text);
+        var bad = !r.ok || isAntiFraud(text) || isCfBlocked(text);
         if (!bad && typeof check === 'function') bad = !check(r.status, text);
-        if (bad && tag === 'direct') {
-          throw new Error('direct_failed');   /* 触发外层 catch -> CF */
+        if (bad) {
+          var err = new Error(tag + '_failed');
+          err.cfBlocked = (tag === 'cf') && isCfBlocked(text);
+          throw err;
         }
         return { resp: r, text: text, via: tag, base: urlBase };
       });
     });
   }
 
+  /* memo 按「源 + 方法」分：GET 可能 CF 正常，POST playback 却被 WAF 拦，不能共用 */
+  var mkey = key + '|' + method;
+
   /* 记忆命中：直接走上次成功的那条，失败再回退到完整探测 */
-  var memo = _viaMemo[key];
+  var memo = _viaMemo[mkey];
   var prefer = null;
   if (memo === 'cf') {
     prefer = attempt(CF_BASE + '/' + key, 'cf');
@@ -408,11 +421,11 @@ function fetchWithCfFallback(key, base, path, opt, check) {
     /* 直连：对 bases 并发探测，取最先通过校验的那个（黄果三条域名） */
     if (bases.length === 1) {
       return attempt(bases[0], 'direct').then(function (res) {
-        _viaMemo[key] = 'direct:' + bases[0];
+        _viaMemo[mkey] = 'direct:' + bases[0];
         return res;
       }).catch(function () {
         return attempt(CF_BASE + '/' + key, 'cf').then(function (res) {
-          _viaMemo[key] = 'cf';
+          _viaMemo[mkey] = 'cf';
           return res;
         });
       });
@@ -432,22 +445,28 @@ function fetchWithCfFallback(key, base, path, opt, check) {
       });
     }
     return race().then(function (res) {
-      _viaMemo[key] = 'direct:' + (res.base || bases[0]);
+      _viaMemo[mkey] = 'direct:' + (res.base || bases[0]);
       return res;
     }).catch(function () {
       return attempt(CF_BASE + '/' + key, 'cf').then(function (res) {
-        _viaMemo[key] = 'cf';
+        _viaMemo[mkey] = 'cf';
         return res;
       });
     });
   }
 
-  if (prefer) return prefer.catch(function () { return probeAll(); });
+  if (prefer) {
+    return prefer.catch(function (e) {
+      /* 命中的链路挂了（尤其是 cf 被 WAF 挡）：清掉记忆重新探测 */
+      delete _viaMemo[mkey];
+      return probeAll();
+    });
+  }
 
   /* 已有同源探测进行中：等它出结果后直接用它的链路 */
-  if (_probing[key]) {
-    return _probing[key].then(function () {
-      var m2 = _viaMemo[key];
+  if (_probing[mkey]) {
+    return _probing[mkey].then(function () {
+      var m2 = _viaMemo[mkey];
       if (m2 === 'cf') return attempt(CF_BASE + '/' + key, 'cf');
       if (m2 && m2.indexOf('direct:') === 0) {
         var b2 = m2.slice(7);
@@ -457,8 +476,12 @@ function fetchWithCfFallback(key, base, path, opt, check) {
     }, function () { return probeAll(); });
   }
 
-  var pr = probeAll();
-  _probing[key] = pr.then(function () { delete _probing[key]; }, function () { delete _probing[key]; });
+  var pr = probeAll().catch(function (e) {
+    /* 直连与 CF 都失败：把原因讲清楚 */
+    if (e && e.cfBlocked) throw new Error('直连被阻，CF 中转被目标站拦截（WAF）');
+    throw e;
+  });
+  _probing[mkey] = pr.then(function () { delete _probing[mkey]; }, function () { delete _probing[mkey]; });
   return pr;
 }
 
